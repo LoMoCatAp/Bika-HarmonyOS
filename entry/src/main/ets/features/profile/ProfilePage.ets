@@ -52,6 +52,7 @@ export struct ProfilePage {
   @State profileError: string = '';
   @State userName: string = '';
   @State avatarUrl: string = '';
+  private avatarRevision: number = 0;
   @State userTitle: string = '';
   @State userLevel: number = 0;
   @State userExp: number = 0;
@@ -87,8 +88,16 @@ export struct ProfilePage {
   private readonly favouritesControlsHeight: number = 52;
   @State notifications: BikaNotification[] = [];
   @State notifLoading: boolean = false;
+  @State notifFailed: boolean = false;
+  @State notifHasMore: boolean = false;
+  private notifPage: number = 0;
+  private notifRequestId: number = 0;
   @State myComments: BikaComment[] = [];
   @State commentsLoading: boolean = false;
+  @State commentsFailed: boolean = false;
+  @State commentsHasMore: boolean = false;
+  private commentsPage: number = 0;
+  private commentsRequestId: number = 0;
   @State historyItems: HistoryItem[] = [];
   @StorageLink('bika_color_mode') colorMode: string = 'system';
   /** 下载设置 */
@@ -193,19 +202,38 @@ export struct ProfilePage {
     if (this.isLoggedIn) {
       this.loadProfile();
     } else {
+      this.avatarRevision = 0;
+      this.setProfileAvatar('');
       this.favRequestId++;
       this.favComics = [];
       this.favPage = 1;
       this.favHasMore = false;
       this.favLoading = false;
+      this.notifRequestId++;
+      this.notifications = [];
+      this.notifPage = 0;
+      this.notifHasMore = false;
+      this.notifLoading = false;
+      this.notifFailed = false;
+      this.commentsRequestId++;
+      this.myComments = [];
+      this.commentsPage = 0;
+      this.commentsHasMore = false;
+      this.commentsLoading = false;
+      this.commentsFailed = false;
     }
   }
 
   /** 拉取并展示用户资料 */
   async loadProfile(): Promise<void> {
     this.profileError = '';
+    const token = this.apiService.getToken();
+    const avatarRevision = this.avatarRevision;
     try {
       let user = await this.apiService.getUserProfile();
+      if (token !== this.apiService.getToken()) {
+        return;
+      }
       this.userName = user.name || '';
       this.userTitle = user.title || '';
       this.userLevel = user.level ?? 0;
@@ -215,14 +243,16 @@ export struct ProfilePage {
       this.editBirthday = user.birthday || '2000-01-01';
       this.editGender = user.gender || 'm';
       this.punched = !!user.isPunched;
-      if (user.avatar && user.avatar.path) {
-        this.avatarUrl = buildImageUrl(user.avatar);
-        AppStorage.set('avatarUrl', this.avatarUrl);
+      if (avatarRevision === this.avatarRevision) {
+        this.setProfileAvatar(user.avatar?.path ? buildImageUrl(user.avatar) : '');
       }
       this.profileLoaded = true;
       console.info('[ProfilePage] profile loaded: ' + this.userName + ' LV.' + this.userLevel);
       this.maybeAutoPunch();
     } catch (err) {
+      if (token !== this.apiService.getToken()) {
+        return;
+      }
       this.profileError = (err as Error).message || '加载失败';
       console.warn('[ProfilePage] loadProfile failed: ' + this.profileError);
     }
@@ -618,9 +648,9 @@ export struct ProfilePage {
     if (name === 'favourites') {
       this.loadFavourites(true);
     } else if (name === 'notifications') {
-      this.loadNotifications();
+      this.loadNotifications(true);
     } else if (name === 'comments') {
-      this.loadMyComments();
+      this.loadMyComments(true);
     } else if (name === 'history') {
       this.loadHistory();
     } else if (name === 'downloads') {
@@ -773,31 +803,89 @@ export struct ProfilePage {
     }
   }
 
-  private async loadNotifications(): Promise<void> {
-    if (this.notifLoading) {
+  private async loadNotifications(reset: boolean): Promise<void> {
+    if (!this.isLoggedIn || (!reset && (this.notifLoading || !this.notifHasMore))) {
       return;
     }
+    const request = ++this.notifRequestId;
+    const account = CacheManager.getInstanceIfReady()?.getEmail() ?? '';
+    const page = reset ? 1 : this.notifPage + 1;
     this.notifLoading = true;
+    this.notifFailed = false;
+    if (reset) {
+      this.notifPage = 0;
+      this.notifHasMore = false;
+      this.notifications = [];
+    }
     try {
-      this.notifications = await this.apiService.getNotifications(1);
+      const result = await this.apiService.getNotifications(page);
+      if (request !== this.notifRequestId || !this.isLoggedIn ||
+        (CacheManager.getInstanceIfReady()?.getEmail() ?? '') !== account) {
+        return;
+      }
+      const ids = new Set<string>(this.notifications.map((item: BikaNotification): string => item._id));
+      this.notifications = this.notifications.concat(result.items.filter((item: BikaNotification): boolean => {
+        if (!item._id || ids.has(item._id)) {
+          return false;
+        }
+        ids.add(item._id);
+        return true;
+      }));
+      this.notifPage = page;
+      this.notifHasMore = page < result.pages;
     } catch (err) {
-      console.warn('[ProfilePage] notifications failed: ' + JSON.stringify(err));
+      if (request === this.notifRequestId && this.isLoggedIn &&
+        (CacheManager.getInstanceIfReady()?.getEmail() ?? '') === account) {
+        this.notifFailed = true;
+        console.warn('[ProfilePage] notifications failed: ' + JSON.stringify(err));
+      }
     } finally {
-      this.notifLoading = false;
+      if (request === this.notifRequestId) {
+        this.notifLoading = false;
+      }
     }
   }
 
-  private async loadMyComments(): Promise<void> {
-    if (this.commentsLoading) {
+  private async loadMyComments(reset: boolean): Promise<void> {
+    if (!this.isLoggedIn || (!reset && (this.commentsLoading || !this.commentsHasMore))) {
       return;
     }
+    const request = ++this.commentsRequestId;
+    const account = CacheManager.getInstanceIfReady()?.getEmail() ?? '';
+    const page = reset ? 1 : this.commentsPage + 1;
     this.commentsLoading = true;
+    this.commentsFailed = false;
+    if (reset) {
+      this.commentsPage = 0;
+      this.commentsHasMore = false;
+      this.myComments = [];
+    }
     try {
-      this.myComments = await this.apiService.getMyComments(1);
+      const result = await this.apiService.getMyComments(page);
+      if (request !== this.commentsRequestId || !this.isLoggedIn ||
+        (CacheManager.getInstanceIfReady()?.getEmail() ?? '') !== account) {
+        return;
+      }
+      const ids = new Set<string>(this.myComments.map((item: BikaComment): string => item._id));
+      this.myComments = this.myComments.concat(result.items.filter((item: BikaComment): boolean => {
+        if (!item._id || ids.has(item._id)) {
+          return false;
+        }
+        ids.add(item._id);
+        return true;
+      }));
+      this.commentsPage = page;
+      this.commentsHasMore = page < result.pages;
     } catch (err) {
-      console.warn('[ProfilePage] my comments failed: ' + JSON.stringify(err));
+      if (request === this.commentsRequestId && this.isLoggedIn &&
+        (CacheManager.getInstanceIfReady()?.getEmail() ?? '') === account) {
+        this.commentsFailed = true;
+        console.warn('[ProfilePage] myComments failed: ' + JSON.stringify(err));
+      }
     } finally {
-      this.commentsLoading = false;
+      if (request === this.commentsRequestId) {
+        this.commentsLoading = false;
+      }
     }
   }
 
@@ -915,9 +1003,10 @@ export struct ProfilePage {
     Column({ space: 10 }) {
       Row() {
         if (this.avatarUrl.length > 0) {
-          NetImage({ src: this.avatarUrl, fit: ImageFit.Cover, radius: 32, fillParent: true })
-            .width(64)
-            .height(64)
+          ForEach([this.avatarUrl], (url: string): void => {
+            NetImage({ src: url, fit: ImageFit.Cover, radius: 32, fillParent: true })
+              .width(64).height(64)
+          }, (url: string): string => url)
         } else {
           Image($r('app.media.ic_default_avatar'))
             .width(64)
@@ -1327,6 +1416,10 @@ export struct ProfilePage {
     ProfileNotificationsPage({
       notificationsScroller: this.notificationsScroller,
       notifications: $notifications,
+      loading: this.notifLoading,
+      failed: this.notifFailed,
+      hasMore: this.notifHasMore,
+      onLoadMore: (): void => { this.loadNotifications(this.notifPage === 0); },
       subpageContentTop: this.subpageContentTop,
       closeSubpage: (): void => this.closeSubpage()
     })
@@ -1338,6 +1431,10 @@ export struct ProfilePage {
     ProfileCommentsPage({
       commentsScroller: this.commentsScroller,
       myComments: $myComments,
+      loading: this.commentsLoading,
+      failed: this.commentsFailed,
+      hasMore: this.commentsHasMore,
+      onLoadMore: (): void => { this.loadMyComments(this.commentsPage === 0); },
       subpageContentTop: this.subpageContentTop,
       closeSubpage: (): void => this.closeSubpage()
     })
@@ -1448,6 +1545,11 @@ export struct ProfilePage {
   profileEditDestination() {
     ProfileEditPage({
       profileEditScroller: this.profileEditScroller,
+      avatarUrl: this.avatarUrl,
+      avatarEditable: this.isLoggedIn,
+      userName: this.userName,
+      userLevel: this.userLevel,
+      uploadAvatar: (avatar: string): Promise<boolean> => this.uploadProfileAvatar(avatar),
       editSlogan: $editSlogan,
       editSaving: $editSaving,
       saveProfileEdit: (): Promise<void> => this.saveProfileEdit(),
@@ -1469,6 +1571,39 @@ export struct ProfilePage {
       subpageContentTop: this.subpageContentTop,
       closeSubpage: (): void => this.closeSubpage()
     })
+  }
+
+  private setProfileAvatar(url: string): void {
+    this.avatarUrl = url.length > 0 && this.avatarRevision > 0
+      ? url + (url.includes('?') ? '&' : '?') + 'avatar_rev=' + this.avatarRevision
+      : url;
+    AppStorage.setOrCreate('avatarUrl', this.avatarUrl);
+  }
+
+  private async uploadProfileAvatar(avatar: string): Promise<boolean> {
+    if (!this.isLoggedIn) {
+      return false;
+    }
+    const token = this.apiService.getToken();
+    await this.apiService.updateAvatar(avatar);
+    if (!this.isLoggedIn || token !== this.apiService.getToken()) {
+      return false;
+    }
+    this.avatarRevision = Date.now();
+    try {
+      const user = await this.apiService.getUserProfile();
+      if (this.isLoggedIn && token === this.apiService.getToken() && user.avatar?.path) {
+        this.setProfileAvatar(buildImageUrl(user.avatar));
+        showImmersiveToast({ message: '头像已更新', duration: 1600 });
+        return true;
+      }
+    } catch (_err) {
+      // 写入已完成，资料接口暂时不可用时保留刚才显示的头像。
+    }
+    if (this.isLoggedIn && token === this.apiService.getToken()) {
+      showImmersiveToast({ message: '头像已保存，资料将在下次加载时更新', duration: 2000 });
+    }
+    return true;
   }
 
   /** 保存资料编辑 */

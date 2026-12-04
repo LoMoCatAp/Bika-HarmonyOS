@@ -61,7 +61,7 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:bika",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:bika",
+        "startWindowIcon": "$media:startup_transparent",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         // 应用接续（手机 ↔ 平板 无缝续读）：声明该 ability 可参与跨设备接续

@@ -12,6 +12,7 @@ import { ApiService } from '../network/ApiService';
 import { ImageUrlManager } from '../network/ImageUrlManager';
 import { NetImage } from '../components/NetImage';
 import { ReaderLayoutOptions } from '../components/ReaderLayoutOptions';
+import { GlassActionButton } from '../components/GlassActionButton';
 import { ReaderSettingSegments, ReaderSettingSelect, ReaderSettingToggle } from '../components/ReaderSettingSegments';
 import { ReaderStatusIndicator } from '../components/ReaderStatusIndicator';
 import { ReaderCurlPager } from '../components/ReaderCurlPager';
@@ -52,6 +53,7 @@ import {
   COLOR_TEXT_TITLE,
   COLOR_TEXT_SECONDARY,
   COLOR_PLACEHOLDER,
+  COLOR_DIVIDER,
   COLOR_CARD,
   COLOR_WHITE
 } from '../common/Constants';
@@ -68,6 +70,12 @@ const READER_MODES: SegmentButtonV2Items = new SegmentButtonV2Items([
 const READER_DIRECTION_OPTIONS: SelectOption[] = [
   { value: '从左到右' }, { value: '从右到左' }, { value: '从上到下' }
 ];
+const READER_AUTO_SPEED_OPTIONS: SelectOption[] = [
+  { value: '慢' }, { value: '适中' }, { value: '快' }
+];
+const READER_AUTO_PAGE_MS: number[] = [12000, 8000, 5000];
+const READER_AUTO_SCROLL_SPEED: number[] = [28, 52, 86];
+const READER_AUTO_SCROLL_TICK_MS: number = 32;
 const READER_ORIENTATIONS: string[] = ['system', 'portrait', 'landscape'];
 const READER_ORIENTATION_OPTIONS: SelectOption[] = [
   { value: '跟随系统' }, { value: '锁定竖屏' }, { value: '锁定横屏' }
@@ -219,14 +227,24 @@ struct ReaderPage {
   private pageTipTimer: number = -1;
   /** 底栏整栏进度模式：拖动只预览，松手跳页，空闲 3 秒恢复按钮。 */
   @State progressMode: boolean = false;
+  @State autoReading: boolean = false;
+  @State autoReadSpeed: number = 1;
+  private autoReadTimer: number = -1;
+  private autoReadHideControls: boolean = false;
+  private autoReadPageStartedAt: number = -1;
+  private autoReadImageWaitStartedAt: number = -1;
   @State progressPage: number = 1;
   @State progressDragging: boolean = false;
+  @State progressPreviewSource: string | PixelMap | null = null;
+  private progressPreviewIndex: number = -1;
+  private progressPreviewTimer: number = -1;
+  private progressPreviewRequest: number = 0;
   private progressTouching: boolean = false;
   private progressCancelled: boolean = false;
   private progressAppliedPage: number = -1;
   private progressRestoreTimer: number = -1;
   private progressNavigationId: number = 0;
-  /** 本次漫画区触摸已用于收起滑条，随后 click 不再关闭上下栏。 */
+  /** 本次漫画区触摸已用于收起滑条或暂停自动阅读，不再触发工具栏切换。 */
   private readerContentTouchRestoredProgress: boolean = false;
   /** 底部弹窗（单例，按类型分发：settings/saveImage/export/saveFile） */
   @State @Watch('syncReaderSystemBars') showSheet: boolean = false;
@@ -322,6 +340,8 @@ struct ReaderPage {
     this.stripReaderWidth = normalizeReaderStripWidth(cache.getSetting('reader_strip_width', '780'));
     this.volumeTurnEnabled = cache.getSetting('reader_volume_turn', 'true') === 'true';
     this.readerShowStatus = cache.getSetting('reader_show_status', 'false') === 'true';
+    const savedSpeed = cache.getSetting('reader_auto_read_speed', '1');
+    this.autoReadSpeed = /^[0-2]$/.test(savedSpeed) ? Number(savedSpeed) : 1;
     if (this.readingMode <= 2) {
       this.lastPagedReadingMode = this.readingMode;
     } else {
@@ -682,8 +702,12 @@ struct ReaderPage {
   /** 只监听漫画区，不消费手势；翻页、滚动、缩放仍交给原生组件。 */
   private onReaderContentTouch(event: TouchEvent): void {
     if (event.type === TouchType.Down) {
-      this.readerContentTouchRestoredProgress = this.showControls && this.progressMode;
-      if (this.readerContentTouchRestoredProgress) {
+      const restoreProgress = this.showControls && this.progressMode;
+      this.readerContentTouchRestoredProgress = restoreProgress || this.autoReading;
+      if (this.autoReading) {
+        this.stopAutoReading();
+      }
+      if (restoreProgress) {
         this.resetProgressControl();
       }
     } else if (event.type === TouchType.Cancel) {
@@ -700,6 +724,157 @@ struct ReaderPage {
       this.toggleControls();
     }
     this.readerContentTouchRestoredProgress = false;
+  }
+
+  private stopAutoReading(): void {
+    this.autoReading = false;
+    this.autoReadHideControls = false;
+    this.autoReadPageStartedAt = -1;
+    this.autoReadImageWaitStartedAt = -1;
+    if (this.autoReadTimer >= 0) {
+      clearTimeout(this.autoReadTimer);
+      this.autoReadTimer = -1;
+    }
+  }
+
+  private setAutoReading(enabled: boolean): void {
+    if (!enabled || this.totalImages === 0 || this.isLoading || this.errorText.length > 0) {
+      this.stopAutoReading();
+      return;
+    }
+    this.autoReading = true;
+    this.autoReadHideControls = this.showControls;
+    this.autoReadPageStartedAt = -1;
+    this.autoReadImageWaitStartedAt = -1;
+    this.scheduleAutoReading(200);
+  }
+
+  private setAutoReadSpeed(index: number): void {
+    if (index < 0 || index >= READER_AUTO_SPEED_OPTIONS.length) {
+      return;
+    }
+    this.autoReadSpeed = index;
+    this.autoReadPageStartedAt = -1;
+    try {
+      CacheManager.getInstanceIfReady()?.saveSetting('reader_auto_read_speed', String(index));
+    } catch (_err) {
+      // 当前阅读会话仍使用已选速度。
+    }
+    if (this.autoReading) {
+      this.scheduleAutoReading(0);
+    }
+  }
+
+  private scheduleAutoReading(delay: number): void {
+    if (this.autoReadTimer >= 0) {
+      clearTimeout(this.autoReadTimer);
+    }
+    this.autoReadTimer = setTimeout((): void => {
+      this.autoReadTimer = -1;
+      this.autoReadingTick();
+    }, delay);
+  }
+
+  private autoReadingTick(): void {
+    if (!this.autoReading || !this.readerPageVisible || !this.readerWindowActive) {
+      this.stopAutoReading();
+      return;
+    }
+    if (this.isLoading || this.totalImages === 0 || this.errorText.length > 0 || this.isZoomed) {
+      this.stopAutoReading();
+      return;
+    }
+    if (this.showSheet || this.progressMode || this.downloadMenuVisible ||
+      this.pagerRelocating || this.pagerAnimating || this.stripRelocating) {
+      this.autoReadPageStartedAt = -1;
+      this.autoReadImageWaitStartedAt = -1;
+      this.scheduleAutoReading(200);
+      return;
+    }
+    if (this.autoReadHideControls) {
+      this.autoReadHideControls = false;
+      if (this.showControls) {
+        this.toggleControls();
+      }
+    }
+    try {
+      if (this.readingMode <= 2) {
+        this.autoTurnPage();
+      } else {
+        this.autoScrollStrip();
+      }
+    } catch (_err) {
+      this.stopAutoReading();
+      showImmersiveToast({ message: '自动阅读已暂停，请重试', duration: 1600 });
+    }
+  }
+
+  private waitForAutoReadImage(): void {
+    this.autoReadPageStartedAt = -1;
+    const now = Date.now();
+    if (this.autoReadImageWaitStartedAt < 0) {
+      this.autoReadImageWaitStartedAt = now;
+    }
+    if (now - this.autoReadImageWaitStartedAt >= 12000) {
+      this.stopAutoReading();
+      showImmersiveToast({ message: '图片仍在加载，已暂停自动阅读', duration: 1600 });
+    } else {
+      this.scheduleAutoReading(250);
+    }
+  }
+
+  private autoTurnPage(): void {
+    const index = this.pagerDisplayIndex;
+    if (!this.isReaderSpreadDecoded(index)) {
+      this.waitForAutoReadImage();
+      return;
+    }
+    this.autoReadImageWaitStartedAt = -1;
+    const now = Date.now();
+    if (this.autoReadPageStartedAt < 0) {
+      this.autoReadPageStartedAt = now;
+    }
+    const wait = READER_AUTO_PAGE_MS[this.autoReadSpeed] - (now - this.autoReadPageStartedAt);
+    if (wait > 0) {
+      this.scheduleAutoReading(wait);
+      return;
+    }
+    const target = index + 1;
+    if (target >= this.pageSpreads.length) {
+      this.finishAutoReading();
+      return;
+    }
+    if (this.usesReaderCurl()) {
+      if (!this.curlController.turn(1)) {
+        this.scheduleAutoReading(200);
+        return;
+      }
+    } else {
+      this.swiperController.changeIndex(target, this.animationsOn);
+    }
+    this.autoReadPageStartedAt = -1;
+    this.scheduleAutoReading(200);
+  }
+
+  private autoScrollStrip(): void {
+    const atEnd = this.listScroller.isAtEnd();
+    if (!this.readerDecodedImages.has(this.currentVisibleIndex) ||
+      (atEnd && !this.readerDecodedImages.has(this.totalImages - 1))) {
+      this.waitForAutoReadImage();
+      return;
+    }
+    this.autoReadImageWaitStartedAt = -1;
+    if (atEnd) {
+      this.finishAutoReading();
+      return;
+    }
+    this.listScroller.scrollBy(0, READER_AUTO_SCROLL_SPEED[this.autoReadSpeed] * READER_AUTO_SCROLL_TICK_MS / 1000);
+    this.scheduleAutoReading(READER_AUTO_SCROLL_TICK_MS);
+  }
+
+  private finishAutoReading(): void {
+    this.stopAutoReading();
+    showImmersiveToast({ message: '本话读完了', duration: 1600 });
   }
 
   private showReaderPageBoundary(delta: number): void {
@@ -787,6 +962,7 @@ struct ReaderPage {
     if (!this.hasPrevChapter) {
       return;
     }
+    this.stopAutoReading();
     this.persistPageIndex();
     this.currentOrder = this.offlineOnly
       ? this.localChapterOrders.filter((order: number): boolean => order < this.currentOrder).slice(-1)[0]
@@ -803,6 +979,7 @@ struct ReaderPage {
     if (!this.hasNextChapter) {
       return;
     }
+    this.stopAutoReading();
     this.persistPageIndex();
     this.currentOrder = this.offlineOnly
       ? this.localChapterOrders.find((order: number): boolean => order > this.currentOrder) ?? this.currentOrder
@@ -901,6 +1078,9 @@ struct ReaderPage {
       return;
     }
     this.lastVolumeTurnAt = now;
+    if (this.autoReading) {
+      this.stopAutoReading();
+    }
     if (this.totalImages <= 0) {
       return;
     }
@@ -977,6 +1157,7 @@ struct ReaderPage {
 
   private resetProgressControl(keepLayout: boolean = false): void {
     this.clearProgressRestore();
+    this.clearProgressPreview();
     const wasProgressMode = this.progressMode;
     if (!keepLayout) {
       this.setProgressMode(false);
@@ -1007,6 +1188,7 @@ struct ReaderPage {
     if (this.progressMode || !this.showControls || this.isLoading || this.totalImages <= 1) {
       return;
     }
+    this.stopAutoReading();
     this.progressPage = this.currentReaderPage();
     this.progressDragging = false;
     this.progressTouching = false;
@@ -1014,6 +1196,59 @@ struct ReaderPage {
     this.progressAppliedPage = -1;
     this.setProgressMode(true);
     this.scheduleProgressRestore();
+  }
+
+  private clearProgressPreview(): void {
+    this.progressPreviewRequest++;
+    if (this.progressPreviewTimer >= 0) {
+      clearTimeout(this.progressPreviewTimer);
+      this.progressPreviewTimer = -1;
+    }
+    this.progressPreviewIndex = -1;
+    this.progressPreviewSource = null;
+  }
+
+  private updateProgressPreview(): void {
+    const index = this.progressPage - 1;
+    if (index === this.progressPreviewIndex) {
+      return;
+    }
+    this.clearProgressPreview();
+    this.progressPreviewIndex = index;
+    const url = this.imageDataSource.getData(index)?.url;
+    if (!url) {
+      return;
+    }
+    if (url.startsWith('file://')) {
+      this.progressPreviewSource = url;
+      return;
+    }
+    const urls = [url].concat(this.candidateUrls[index] ?? []);
+    for (const candidate of urls) {
+      const cached = ImageLoader.getCached(candidate);
+      if (cached !== null) {
+        this.progressPreviewSource = cached;
+        return;
+      }
+    }
+
+    // 快速扫过的页只更新页码，避免逐页请求原图。
+    const request = this.progressPreviewRequest;
+    this.progressPreviewTimer = setTimeout((): void => {
+      this.progressPreviewTimer = -1;
+      this.loadProgressPreview(urls, request);
+    }, 120);
+  }
+
+  private async loadProgressPreview(urls: string[], request: number): Promise<void> {
+    try {
+      const preview = await ImageLoader.load(urls);
+      if (request === this.progressPreviewRequest) {
+        this.progressPreviewSource = preview;
+      }
+    } catch (_err) {
+      // 预览失败时保留页码，正常跳页仍交给阅读器。
+    }
   }
 
   /** 保持图片原始索引，RTL 只反转滑块方向，不反转页码。 */
@@ -1060,6 +1295,7 @@ struct ReaderPage {
       this.hidePageTip();
     }
     this.progressDragging = false;
+    this.clearProgressPreview();
     this.scheduleProgressRestore();
   }
 
@@ -1079,6 +1315,7 @@ struct ReaderPage {
       this.clearProgressRestore();
       this.progressDragging = true;
       this.showPageTip(this.progressPage - 1, true);
+      this.updateProgressPreview();
     } else if (mode === SliderChangeMode.End) {
       this.finishProgressSeek(true);
     } else if (mode === SliderChangeMode.Click) {
@@ -1099,10 +1336,12 @@ struct ReaderPage {
       this.progressAppliedPage = -1;
       this.progressDragging = true;
       this.showPageTip(this.progressPage - 1, true);
+      this.updateProgressPreview();
     } else if (event.type === TouchType.Up) {
       this.progressTouching = false;
       // 原始 Up 可能早于 Slider.End，只有 End/Click 的最终值负责跳页。
       this.progressDragging = false;
+      this.clearProgressPreview();
       this.showPageTip(this.progressPage - 1);
       this.scheduleProgressRestore();
     } else if (event.type === TouchType.Cancel) {
@@ -1693,6 +1932,12 @@ struct ReaderPage {
 
   onPageHide(): void {
     this.readerPageVisible = false;
+    if (this.autoReading) {
+      this.stopAutoReading();
+    }
+    if (this.progressMode) {
+      this.resetProgressControl();
+    }
     this.unregisterVolumeKeys();
     this.cancelReaderControlsTransition();
     this.syncReaderSystemBars();
@@ -1701,6 +1946,7 @@ struct ReaderPage {
   }
 
   aboutToDisappear(): void {
+    this.stopAutoReading();
     this.generation++;
     this.readerDownloadActionId++;
     this.downloadMenuVisible = false;
@@ -2199,7 +2445,9 @@ struct ReaderPage {
                   candidates: this.candidateUrls[index] || [],
                   fit: ImageFit.Contain,
                   radius: 0,
-                  darkLoading: true
+                  darkLoading: true,
+                  onImageDecoded: (renderId: number, decoded: boolean): void =>
+                    this.onReaderImageDecoded(index, img.url, renderId, decoded)
                 })
                   .width('100%')
                   .backgroundColor(COLOR_READER_BG)
@@ -2251,6 +2499,45 @@ struct ReaderPage {
       .onTouch((event: TouchEvent) => this.onReaderContentTouch(event))
       .onClick(() => this.onReaderContentClick())
     }
+  }
+
+  private readerBottomBarHeight(): number {
+    return 60 + Math.max(0, this.readerBottomInset - 7);
+  }
+
+  @Builder
+  readerProgressPreview() {
+    Row() {
+      Column() {
+        Stack() {
+          if (this.progressPreviewSource !== null) {
+            Image(this.progressPreviewSource)
+              .width('100%').height('100%')
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+          }
+        }
+          .width('100%')
+          .height(Math.min(136, Math.max(44, this.readerViewportHeight * 0.42)))
+          .backgroundColor(COLOR_READER_BG)
+        Text(this.pageTipText)
+          .width('100%').height(26)
+          .textAlign(TextAlign.Center)
+          .fontSize(12)
+          .fontColor(COLOR_WHITE)
+      }
+        .width(104)
+        .backgroundColor('#1C1C1E')
+        .borderRadius(12)
+        .clip(true)
+    }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
+      .position({ left: 0, bottom: this.readerBottomBarHeight() + 10 })
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+      .transition(this.animationsOn ? TransitionEffect.OPACITY.animation({ duration: 120 })
+        : TransitionEffect.IDENTITY)
   }
 
   @Builder
@@ -2324,8 +2611,9 @@ struct ReaderPage {
           .width('100%').height('100%')
       }
 
-      // ── 页码胶囊提示（音量键/手势翻页时浮现） ──
-      if (this.pageTipVisible) {
+      if (this.showControls && this.progressMode && this.progressDragging) {
+        this.readerProgressPreview()
+      } else if (this.pageTipVisible) {
         Text(this.pageTipText)
           .fontSize(13)
           .fontColor(Color.White)
@@ -2384,7 +2672,7 @@ struct ReaderPage {
     .height('100%')
     .vertical(false)
     .barMode(BarMode.Fixed)
-    .barHeight(60 + Math.max(0, this.readerBottomInset - 7))
+    .barHeight(this.readerBottomBarHeight())
     .barOverlap(true)
     .barBackgroundColor(Color.Transparent)
     .barBackgroundEffect({ radius: 0, saturation: 1, brightness: 1, color: Color.Transparent })
@@ -2513,7 +2801,7 @@ struct ReaderPage {
       .borderRadius(26)
     }
     .width('100%')
-    .height(60 + Math.max(0, this.readerBottomInset - 7))
+    .height(this.readerBottomBarHeight())
     .padding({ left: 12, right: 12, top: 8, bottom: Math.max(0, this.readerBottomInset - 7) })
     .attributeModifier(this.readerBarBackground)
     .opacity(this.showControls ? 1 : 0)
@@ -2693,6 +2981,14 @@ struct ReaderPage {
       Stack({ alignContent: Alignment.TopStart }) {
         this.readerWithBottomBar()
         this.readerTopBar()
+        if (this.autoReading && !this.showSheet) {
+          GlassActionButton({
+            label: '暂停自动阅读', buttonWidth: 118, buttonHeight: 36, readerMaterial: true,
+            onActivate: (): void => this.stopAutoReading()
+          })
+            .position({ left: this.readerLeftInset + 12,
+              bottom: this.showControls ? this.readerBottomBarHeight() + 8 : this.readerBottomInset + 10 })
+        }
         if (this.readerShowStatus && !this.readerControlsFadingOut && this.isImmersiveReading()) {
           Stack({ alignContent: Alignment.BottomEnd }) {
             ReaderStatusIndicator()
@@ -2896,6 +3192,25 @@ struct ReaderPage {
           onChange: (enabled: boolean): void => { this.switchReadingMode(enabled ? 3 : 4); }
         })
       }
+      Column() {
+        Row({ space: 12 }) {
+          Text('自动阅读').fontSize(15).fontWeight(FontWeight.Medium).fontColor(COLOR_TEXT_TITLE)
+            .layoutWeight(1)
+          GlassActionButton({
+            label: this.autoReading ? '暂停' : '开始', buttonWidth: 72, buttonHeight: 36, emphasized: true,
+            onActivate: (): void => { this.setAutoReading(!this.autoReading); }
+          })
+        }
+        .width('100%').height(44)
+        ReaderSettingSelect({
+          label: '速度',
+          options: READER_AUTO_SPEED_OPTIONS,
+          selected: this.autoReadSpeed,
+          onSelect: (index: number): void => { this.setAutoReadSpeed(index); }
+        })
+      }
+      .width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 })
+      .borderRadius(16).border({ width: 1, color: COLOR_DIVIDER })
       ReaderSettingToggle({
         label: '音量键翻页',
         checked: this.volumeTurnEnabled,

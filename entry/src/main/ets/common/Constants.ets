@@ -4,6 +4,9 @@
  */
 import { display } from '@kit.ArkUI';
 
+export const PROFILE_LIST_MAX_WIDTH: number = 600;
+export const PROFILE_LIBRARY_SIDE_INSET: number = 20;
+
 /** 屏幕宽度（vp） */
 export function screenWidthVp(): number {
   return px2vp(display.getDefaultDisplaySync().width);

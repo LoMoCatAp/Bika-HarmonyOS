@@ -263,7 +263,7 @@ test('latest material choice wins if settings load out of order, and leaving can
 
 const navigationMethods = ['shouldShowTabBar', 'canSwipeRootTabs', 'applyTabBarVisibility', 'syncTabBarVisibility',
   'applyPendingTabsMaterial', 'onTabsMaterialChanged', 'onTabsAppear', 'onSubpageChanged', 'openChannel',
-  'tabsBackgroundEffect', 'hdsMaterialLevel',
+  'tabsBackgroundEffect', 'hdsMaterialLevel', 'onRootTabTouch',
   'onPageHide', 'onPageShow', 'aboutToDisappear', 'openProfileSubpage'];
 function navigation({ routeFails = false } = {}) {
   const frames = [], animations = [], routes = [], messages = [], storage = new Map(), tabs = [];
@@ -272,13 +272,14 @@ function navigation({ routeFails = false } = {}) {
     COLOR_CARD: 'theme-card',
     hdsMaterial: { MaterialLevel: { EXQUISITE: 'exquisite', GENTLE: 'gentle', SMOOTH: 'smooth', ADAPTIVE: 'adaptive' } },
     HdsAnimationMode: { CLICK_ANIMATION: 'click' },
+    TouchType: { Down: 'down', Up: 'up', Cancel: 'cancel' },
     router: { pushUrl: route => { routes.push(route); return routeFails ? Promise.reject(new Error('route failed')) : Promise.resolve(); } },
     showImmersiveToast: message => messages.push(message.message),
     AppStorage: { set: (key, value) => storage.set(key, value), setOrCreate: (key, value) => storage.set(key, value) },
     ApiService: { getInstance: () => ({ isLoggedIn: () => true }) },
     FollowUpdateManager: { getInstance: () => ({ checkForUpdates() {} }) }
   });
-  Object.assign(page, { currentTab: 1, subpageOpen: false, tabsPageVisible: true, tabsNodeReady: true,
+  Object.assign(page, { pressedTab: -1, currentTab: 1, subpageOpen: false, tabsPageVisible: true, tabsNodeReady: true,
     tabsSyncGeneration: 0, lastTabBarVisible: undefined, channelOpening: false, channelNavigationGeneration: 0,
     animationsEnabled: true, appliedTabsMaterial: 'EXQUISITE', materialLevel: 'EXQUISITE', appliedTabsRevision: 1, materialRev: 1,
     appliedTabsStyle: 'THIN', materialStyle: 'THIN', immersiveTabs: true,
@@ -288,6 +289,32 @@ function navigation({ routeFails = false } = {}) {
   return { page, frames, animations, routes, messages, storage, tabs,
     flush: () => { for (const callback of frames.splice(0)) callback.onFrame(0); } };
 }
+test('root tab press tracks the touched icon and releases it on up or cancel', () => {
+  const h = navigation();
+  h.page.onRootTabTouch(0, 'down');
+  assert.equal(h.page.pressedTab, 0);
+  h.page.onRootTabTouch(1, 'down');
+  h.page.onRootTabTouch(0, 'up');
+  assert.equal(h.page.pressedTab, 1);
+  h.page.onRootTabTouch(1, 'cancel');
+  assert.equal(h.page.pressedTab, -1);
+  h.page.onRootTabTouch(0, 'down');
+  h.page.onRootTabTouch(0, 'up');
+  assert.equal(h.page.pressedTab, -1);
+  assert.equal(h.page.currentTab, 1);
+  assert.deepEqual(h.tabs, []);
+});
+
+test('disabling animations suppresses icon press feedback, and hiding resets the pressed icon', () => {
+  const h = navigation();
+  h.page.onRootTabTouch(0, 'down');
+  h.page.onPageHide();
+  assert.equal(h.page.pressedTab, -1);
+  h.page.animationsEnabled = false;
+  h.page.onRootTabTouch(1, 'down');
+  assert.equal(h.page.pressedTab, -1);
+});
+
 test('profile subpages disable horizontal root-tab switching while the home tab remains independent', () => {
   const h = navigation(); h.page.subpageOpen = true;
   assert.equal(h.page.canSwipeRootTabs(), false); assert.equal(h.page.shouldShowTabBar(), false);
@@ -423,15 +450,18 @@ const comic = id => ({ _id: id, title: id, author: '作者', categories: [], eps
 function favourites() {
   let account = 'account'; const pending = [], requests = [], messages = [];
   const cache = { getEmail: () => account };
-  const page = subject('features/profile/ProfilePage.ets', 'ProfilePage', ['loadFavourites', 'onLoginStateChanged'], {
+  const storage = new Map([['avatarUrl', 'https://images.test/avatar.jpg']]);
+  const page = subject('features/profile/ProfilePage.ets', 'ProfilePage', ['loadFavourites', 'onLoginStateChanged',
+    'setProfileAvatar'], {
     CacheManager: { getInstanceIfReady: () => cache }, ComicViewModel: models.ComicViewModel,
+    AppStorage: { setOrCreate: (key, value) => storage.set(key, value) },
     showImmersiveToast: value => messages.push(value.message)
   });
   Object.assign(page, { cache, favRequestId: 0, favSort: 'dd', favPage: 1, favComics: [], favHasMore: false,
     favLoading: false, isLoggedIn: true, visibleSubpage: 'favourites', loadProfile() {},
     apiService: { getFavourites: (sort, number) => { requests.push([sort, number]);
       return new Promise((resolve, reject) => pending.push({ resolve, reject })); } } });
-  return { page, pending, requests, messages, setAccount: value => account = value };
+  return { page, pending, requests, messages, storage, setAccount: value => account = value };
 }
 test('favourites retain paging, deduplicate results, and keep the current page on request failure', async () => {
   const h = favourites(); const first = h.page.loadFavourites(true);
@@ -452,7 +482,13 @@ test('rapid favourite sort changes cannot apply an older result or end a newer l
 test('logout or account switching rejects delayed favourite results', async () => {
   for (const logout of [true, false]) {
     const h = favourites(); const request = h.page.loadFavourites(true);
-    if (logout) { h.page.isLoggedIn = false; h.page.onLoginStateChanged(); } else h.setAccount('other');
+    if (logout) {
+      h.page.isLoggedIn = false;
+      h.page.onLoginStateChanged();
+      assert.equal(h.storage.get('avatarUrl'), '');
+    } else {
+      h.setAccount('other');
+    }
     h.pending[0].resolve({ comics: [comic('private')], pages: 1 }); await request;
     assert.equal(h.page.favComics.length, 0); assert.equal(h.page.favHasMore, false);
   }

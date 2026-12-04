@@ -3,7 +3,7 @@ import { showImmersiveToast } from '../../common/ImmersiveToast';
 import { navigationBlurTitleBar } from '../../common/NavigationBlur';
 import { CacheManager } from '../../common/CacheManager';
 import { DownloadManager } from '../../common/DownloadManager';
-import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_DIVIDER } from '../../common/Constants';
+import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_DIVIDER, PROFILE_LIST_MAX_WIDTH } from '../../common/Constants';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 
 /** 沿用个人中心的状态绑定、滚动位置与事件。 */
@@ -526,7 +526,7 @@ export struct ProfileSettingsPage {
           .borderRadius(18)
           .backgroundColor(COLOR_CARD).border({ width: 1, color: COLOR_DIVIDER })
         }
-        .width('100%')
+        .width('100%').constraintSize({ maxWidth: PROFILE_LIST_MAX_WIDTH })
         .padding({ left: 16, right: 16, top: this.topSafeHeight + this.subpageContentTop, bottom: 40 })
       }
       .width('100%').height('100%')

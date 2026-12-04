@@ -1,15 +1,23 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../../common/AppearanceAccent';
 import { navigationBlurTitleBar } from '../../common/NavigationBlur';
-import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_HINT, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_INPUT_BG, COLOR_PLACEHOLDER, COLOR_DIVIDER, COLOR_WHITE } from '../../common/Constants';
+import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_HINT, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_INPUT_BG, COLOR_PLACEHOLDER, COLOR_DIVIDER, COLOR_WHITE, PROFILE_LIST_MAX_WIDTH } from '../../common/Constants';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { GlassActionButton } from '../../components/GlassActionButton';
+import { ProfileAvatarEditor } from './ProfileAvatarEditor';
 
 /** 沿用个人中心的状态绑定、滚动位置与事件。 */
 @Component
 export struct ProfileEditPage {
   @StorageProp(ACCENT_COLORS_KEY) appearanceColors: AccentColors = DEFAULT_ACCENT_COLORS;
   profileEditScroller: Scroller = new Scroller();
+  @Prop avatarUrl: string = '';
+  @Prop avatarEditable: boolean = false;
+  @Prop userName: string = '';
+  @Prop userLevel: number = 0;
+  uploadAvatar: (avatar: string) => Promise<boolean> = async (): Promise<boolean> => false;
   @Link editSlogan: string;
   @Link editSaving: boolean;
+  @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 0;
   saveProfileEdit: () => Promise<void> = async (): Promise<void> => {};
   @StorageProp('topSafeHeight') topSafeHeight: number = 0;
   subpageContentTop: number = 56 + 8;
@@ -24,54 +32,47 @@ export struct ProfileEditPage {
 
   build() {
     HdsNavDestination() {
-      Scroll(this.profileEditScroller) {
+      Column() {
+        Scroll(this.profileEditScroller) {
           Column({ space: 12 }) {
-            Column() {
-              Text('签名')
-                .fontSize(13)
-                .fontColor(COLOR_TEXT_HINT)
-                .width('100%')
-                .padding({ left: 16, right: 16, top: 12, bottom: 6 })
-              TextInput({ placeholder: '写点什么介绍自己…', text: this.editSlogan })
-                .fontSize(15)
-                .fontColor(COLOR_TEXT_TITLE)
-                .placeholderColor(COLOR_PLACEHOLDER)
-                .backgroundColor(COLOR_INPUT_BG)
-                .borderRadius(14)
-                .height(46)
-                .width('calc(100% - 32vp)')
-                .margin({ left: 16, right: 16 })
-                .onChange((v: string) => {
-                  this.editSlogan = v;
-                })
-
-              Button(this.editSaving ? '保存中…' : '保存', { type: ButtonType.Normal })
-                .fontSize(15)
-                .fontColor(this.editSaving ? COLOR_WHITE : this.appearanceColors.onPrimary)
-                .backgroundColor(this.editSaving ? COLOR_TEXT_HINT : this.appearanceColors.primary)
-                .borderRadius(22)
-                .height(44)
-                .width('calc(100% - 32vp)')
-                .margin({ left: 16, right: 16, top: 20 })
-                .enabled(!this.editSaving)
-                .onClick(() => {
-                  this.saveProfileEdit();
-                })
+            if (this.avatarEditable) {
+              ProfileAvatarEditor({
+                avatarUrl: this.avatarUrl, canEdit: this.avatarEditable,
+                userName: this.userName, userLevel: this.userLevel,
+                uploadAvatar: (avatar: string): Promise<boolean> => this.uploadAvatar(avatar)
+              })
             }
-            .width('100%')
-            .backgroundColor(Color.Transparent)
-            .borderRadius(18)
+            Column({ space: 8 }) {
+              Text('签名').width('100%').fontSize(13).fontColor(COLOR_TEXT_HINT)
+              TextArea({ placeholder: '写点什么介绍自己…', text: this.editSlogan })
+                .width('100%').height(80).borderRadius(14)
+                .fontSize(15).fontColor(COLOR_TEXT_TITLE).placeholderColor(COLOR_PLACEHOLDER)
+                .backgroundColor(COLOR_INPUT_BG).caretColor(this.appearanceColors.primary)
+                .onChange((value: string): void => { this.editSlogan = value; })
+            }
+            .width('100%').padding(16).borderRadius(18)
             .backgroundColor(COLOR_CARD).border({ width: 1, color: COLOR_DIVIDER })
-            .padding({ bottom: 16 })
           }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: this.topSafeHeight + this.subpageContentTop, bottom: 40 })
+          .width('100%').constraintSize({ maxWidth: 560 })
+          .padding({ left: 16, right: 16, top: this.topSafeHeight + this.subpageContentTop, bottom: 16 })
+        }
+        .width('100%').layoutWeight(1)
+        .align(Alignment.Top)
+        .clip(false)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+
+        Row() {
+          GlassActionButton({
+            label: this.editSaving ? '保存中…' : '保存签名',
+            emphasized: true, actionEnabled: !this.editSaving,
+            onActivate: (): void => { this.saveProfileEdit(); }
+          })
+        }
+        .width('100%').constraintSize({ maxWidth: 560 })
+        .padding({ left: 16, right: 16, top: 8, bottom: this.bottomSafeHeight + 12 })
       }
       .width('100%').height('100%')
-      .align(Alignment.Top)
-      .clip(false)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     }
     .backgroundColor(COLOR_BG)
     .hideTitleBar(false)
@@ -191,7 +192,7 @@ export struct ProfileAccountPage {
               .width('100%')
               .padding({ left: 16, right: 16 })
           }
-          .width('100%')
+          .width('100%').constraintSize({ maxWidth: PROFILE_LIST_MAX_WIDTH })
           .padding({ left: 16, right: 16, top: this.topSafeHeight + this.subpageContentTop, bottom: 40 })
       }
       .width('100%').height('100%')

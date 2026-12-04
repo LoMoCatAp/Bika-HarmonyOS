@@ -1,5 +1,5 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../common/AppearanceAccent';
-import { router } from '@kit.ArkUI';
+import { curves, router } from '@kit.ArkUI';
 import { supportsHdsImmersiveMaterial } from '../common/CompatibleMaterial';
 import { normalizeMaterialStyle, hdsPanelThicknessEffect } from '../common/ImmersiveMaterialLevel';
 import { showImmersiveToast } from '../common/ImmersiveToast';
@@ -13,6 +13,9 @@ import { HdsTabs, HdsTabsController, HdsAnimationMode, DividerMode, hdsMaterial 
 import { HomePage } from '../features/home/HomePage';
 import { ProfilePage } from '../features/profile/ProfilePage';
 import { WidgetActionParams, SubpageOpenSignal } from '../models/IndexNavigation';
+
+const TAB_ICON_PRESS_CURVE = curves.responsiveSpringMotion(0.18, 0.88);
+const TAB_ICON_RELEASE_CURVE = curves.springMotion(0.32, 0.64);
 
 /** 主入口：页签、导航栏显隐、桌面卡片与接续路由。 */
 @Entry
@@ -29,6 +32,7 @@ struct IndexPage {
   @StorageLink('bika_animations') animationsEnabled: boolean = true;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 0;
   @State currentTab: number = 0;
+  @State pressedTab: number = -1;
   private tabsController: HdsTabsController = new HdsTabsController();
   private readonly immersiveTabs: boolean = supportsHdsImmersiveMaterial();
   /** 只有安全回到根页才应用材质变更；进出子页不切换 HdsTabs 的 key。 */
@@ -144,6 +148,7 @@ struct IndexPage {
   }
 
   private onTabsAppear(): void {
+    this.pressedTab = -1;
     this.tabsNodeReady = true;
     this.lastTabBarVisible = undefined;
     this.syncTabBarVisibility(true);
@@ -194,6 +199,7 @@ struct IndexPage {
   }
 
   onPageHide(): void {
+    this.pressedTab = -1;
     this.tabsPageVisible = false;
     this.syncTabBarVisibility();
   }
@@ -379,10 +385,13 @@ struct IndexPage {
       this.openProfileSubpage(p.subpage ?? '');
     } else if (route === ROUTE_SEARCH) {
       router.pushUrl({ url: 'pages/SearchPage' });
-    } else if (route === ROUTE_SEARCH_RESULT && (p.keyword ?? '').length > 0) {
+    } else if (route === ROUTE_SEARCH_RESULT && ((p.keyword ?? '').length > 0 ||
+      (Array.isArray(p.searchCategories) && p.searchCategories.length > 0))) {
       router.pushUrl({
         url: 'pages/SearchResultPage',
-        params: { keyword: p.keyword ?? '', searchKind: p.searchKind ?? 'keyword' }
+        params: { keyword: p.keyword ?? '', searchKind: p.searchKind ?? 'keyword',
+          searchCategories: p.searchCategories ?? [], searchSort: p.searchSort ?? 'dd',
+          searchDisplayName: p.searchDisplayName ?? '' }
       });
     } else {
       // home 或未知 route：回到首页并切到对应页签（安全降级）
@@ -521,11 +530,26 @@ struct IndexPage {
     return hdsMaterial.MaterialLevel.GENTLE;
   }
 
+  private onRootTabTouch(index: number, type: TouchType): void {
+    if (type === TouchType.Down && this.animationsEnabled) {
+      this.pressedTab = index;
+    } else if (this.pressedTab === index && (type === TouchType.Up || type === TouchType.Cancel)) {
+      this.pressedTab = -1;
+    }
+  }
+
   @Builder
   tabLabel(index: number, label: string, symbol: Resource) {
     Column({ space: 2 }) {
       SymbolGlyph(symbol)
         .fontSize(20)
+        .scale({
+          x: this.animationsEnabled && this.pressedTab === index ? 0.84 : 1,
+          y: this.animationsEnabled && this.pressedTab === index ? 0.84 : 1
+        })
+        .animation(this.animationsEnabled ? {
+          curve: this.pressedTab === index ? TAB_ICON_PRESS_CURVE : TAB_ICON_RELEASE_CURVE
+        } : { duration: 0 })
         .fontColor([this.currentTab === index ? this.appearanceColors.primary : COLOR_TEXT_SECONDARY])
       Text(label)
         .fontSize(12)
@@ -536,6 +560,7 @@ struct IndexPage {
     .width('100%')
     .height(52)
     .backgroundColor('#00000000')
+    .onTouch((event: TouchEvent): void => this.onRootTabTouch(index, event.type))
   }
 
   build() {

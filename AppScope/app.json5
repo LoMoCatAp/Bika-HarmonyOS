@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.lomocat.bika",
     "vendor": "example",
-    "versionCode": 1005003,
-    "versionName": "1.5.3",
+    "versionCode": 1005004,
+    "versionName": "1.5.4",
     "buildVersion": "1",
     "icon": "$media:bika",
     "alternateIcons": [

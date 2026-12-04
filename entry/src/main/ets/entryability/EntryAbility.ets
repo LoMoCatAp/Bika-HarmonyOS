@@ -529,8 +529,32 @@ export default class EntryAbility extends UIAbility {
     this.loadInitialContent(windowStage);
   }
 
+  private loadInitialContent(windowStage: window.WindowStage): void {
+    AppStorage.setOrCreate('bika_startup_destination', '');
+    const destination = this.resolveInitialRoute();
+    windowStage.loadContent('pages/StartupPage', (err) => {
+      if (err.code) {
+        hilog.warn(DOMAIN, 'BikaTag', 'Failed to load the startup page. Cause: %{public}s', JSON.stringify(err));
+        destination.then((url: string): void => {
+          windowStage.loadContent(url, (loadError) => {
+            if (loadError.code) {
+              hilog.error(DOMAIN, 'BikaTag', 'Failed to load the content. Cause: %{public}s',
+                JSON.stringify(loadError));
+              return;
+            }
+            applyNativeAccent();
+          });
+        });
+        return;
+      }
+      destination.then((url: string): void => {
+        AppStorage.setOrCreate('bika_startup_destination', url);
+      });
+    });
+  }
+
   /** 登录态恢复后再决定首屏，每个版本只展示一次登录门。 */
-  private async loadInitialContent(windowStage: window.WindowStage): Promise<void> {
+  private async resolveInitialRoute(): Promise<string> {
     let showGate: boolean = false;
     try {
       await ApiService.getInstance().resolveAuthState();
@@ -548,14 +572,7 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, 'BikaTag', 'Initial login gate state unavailable.');
     }
     AppStorage.setOrCreate('bika_login_gate_pending', showGate);
-    windowStage.loadContent(showGate ? 'pages/LoginPage' : 'pages/IndexPage', (err) => {
-      if (err.code) {
-        hilog.error(DOMAIN, 'BikaTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
-        return;
-      }
-      applyNativeAccent();
-      hilog.info(DOMAIN, 'BikaTag', 'Succeeded in loading the content.');
-    });
+    return showGate ? 'pages/LoginPage' : 'pages/IndexPage';
   }
 
   /**

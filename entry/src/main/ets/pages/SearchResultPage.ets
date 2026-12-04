@@ -4,10 +4,13 @@ import { navigationBlurTitleBar } from '../common/NavigationBlur';
 import { router } from '@kit.ArkUI';
 import { HdsNavigation, HdsNavigationTitleMode } from '@kit.UIDesignKit';
 import { ChannelControlCapsule } from '../components/ChannelControlCapsule';
+import { GlassActionButton } from '../components/GlassActionButton';
 import { ApiService } from '../network/ApiService';
-import { ComicViewModel, BikaComicSummary, ComicSearchKind, normalizeComicSearchKind, isBlockedComic } from '../models/Comic';
+import { CacheManager } from '../common/CacheManager';
+import { showImmersiveToast } from '../common/ImmersiveToast';
+import { ComicViewModel, BikaComicSummary, ComicSearchKind, normalizeComicSearchKind, isBlockedComic, SearchShortcut } from '../models/Comic';
 import { ComicCard } from '../components/ComicCard';
-import { publishContinuationRoute, ROUTE_SEARCH_RESULT } from '../common/ContinuationState';
+import { ContinuationRouteParams, publishContinuationRoute, ROUTE_SEARCH_RESULT } from '../common/ContinuationState';
 import {
   COLOR_BG,
   COLOR_TEXT_HINT,
@@ -20,17 +23,14 @@ import {
 /**
  * 搜索结果页（独立页面：排序 chips + 结果网格 + 分页加载）
  */
-interface SearchResultParams {
-  keyword: string;
-  searchKind?: string;
-}
-
 @Entry
 @Component
 struct SearchResultPage {
   @StorageProp(ACCENT_COLORS_KEY) appearanceColors: AccentColors = DEFAULT_ACCENT_COLORS;
   @State keyword: string = '';
   @State searchKind: ComicSearchKind = 'keyword';
+  @State categories: string[] = [];
+  @State displayName: string = '';
   @State results: ComicViewModel[] = [];
   @State isLoading: boolean = false;
   @State errorMsg: string = '';
@@ -45,17 +45,31 @@ struct SearchResultPage {
   private stack: NavPathStack = new NavPathStack();
 
   aboutToAppear(): void {
-    let params = router.getParams() as SearchResultParams;
+    const params = router.getParams() as ContinuationRouteParams;
     if (params && typeof params.keyword === 'string') {
       this.keyword = params.keyword.trim();
     }
     this.searchKind = normalizeComicSearchKind(params?.searchKind);
+    this.displayName = typeof params?.searchDisplayName === 'string' ? params.searchDisplayName.trim() : '';
+    if (this.searchKind === 'keyword' && Array.isArray(params?.searchCategories)) {
+      this.categories = Array.from(new Set<string>(params.searchCategories
+        .filter((category: string): boolean => typeof category === 'string' && category.trim().length > 0)
+        .map((category: string): string => category.trim())));
+    }
+    this.currentSort = SORT_OPTIONS.find((option: SortOption): boolean => option.key === params?.searchSort)?.key ?? 'dd';
     this.doSearch(true);
   }
 
   /** 应用接续：本页可见即发布「当前页面」（含关键词） */
   onPageShow(): void {
-    publishContinuationRoute(ROUTE_SEARCH_RESULT, { keyword: this.keyword, searchKind: this.searchKind });
+    this.publishSearchRoute();
+  }
+
+  private publishSearchRoute(): void {
+    publishContinuationRoute(ROUTE_SEARCH_RESULT, {
+      keyword: this.keyword, searchKind: this.searchKind,
+      searchCategories: this.categories, searchSort: this.currentSort, searchDisplayName: this.displayName
+    });
   }
 
   aboutToDisappear(): void {
@@ -67,12 +81,13 @@ struct SearchResultPage {
     if (!reset && (this.isLoading || !this.hasMore)) {
       return;
     }
-    if (this.keyword.trim().length === 0) {
+    if (this.keyword.trim().length === 0 && this.categories.length === 0) {
       this.searchRequestId++;
       this.isLoading = false;
       this.hasMore = false;
+      this.currentPage = 0;
       this.results = [];
-      this.errorMsg = '请输入搜索关键词';
+      this.errorMsg = '请输入搜索关键词或选择分类';
       return;
     }
     const requestId = ++this.searchRequestId;
@@ -88,7 +103,9 @@ struct SearchResultPage {
     const sort = this.currentSort;
     const kind = this.searchKind;
     try {
-      const result = await this.apiService.searchComics(keyword, sort, page, kind);
+      const result = this.categories.length > 0
+        ? await this.apiService.advancedSearch(keyword, sort, page, this.categories)
+        : await this.apiService.searchComics(keyword, sort, page, kind);
       if (requestId !== this.searchRequestId) {
         return;
       }
@@ -119,8 +136,44 @@ struct SearchResultPage {
 
   private searchTitle(): string {
     const label = this.searchKind === 'author' ? '作者' : this.searchKind === 'tag' ? '标签'
-      : this.searchKind === 'category' ? '分类' : '搜索';
-    return this.keyword.length > 0 ? label + '：' + this.keyword : '搜索结果';
+      : this.searchKind === 'category' ? '分类' : this.searchKind === 'translator' ? '汉化组'
+      : this.searchKind === 'creator' ? '上传者' : '搜索';
+    return this.keyword.length > 0 ? label + '：' + (this.displayName || this.keyword) : '搜索结果';
+  }
+
+  private removeCategory(category: string): void {
+    this.categories = this.categories.filter((value: string): boolean => value !== category);
+    this.resultsScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    this.publishSearchRoute();
+    this.doSearch(true);
+  }
+
+  private async saveShortcut(): Promise<void> {
+    const keyword = this.keyword;
+    const categories = this.categories.slice();
+    const sort = this.currentSort;
+    const kind = this.searchKind;
+    if (keyword.length === 0 && categories.length === 0) {
+      return;
+    }
+    const criteria = categories.slice().sort();
+    const label = [this.displayName || keyword].concat(categories)
+      .filter((value: string): boolean => value.length > 0).join(' · ');
+    const shortcut: SearchShortcut = {
+      id: JSON.stringify({ keyword: keyword, categories: criteria, sort: sort, kind: kind }),
+      label: label, keyword: keyword, kind: kind,
+      displayName: this.displayName, categories: categories, sort: sort
+    };
+    try {
+      const cache = await CacheManager.getInstance();
+      if (!cache.isReady()) {
+        throw new Error('搜索设置暂不可用');
+      }
+      cache.saveSearchShortcut(shortcut);
+      showImmersiveToast({ message: '已保存到常用搜索', duration: 1600 });
+    } catch (_err) {
+      showImmersiveToast({ message: '保存失败，请重试', duration: 1600 });
+    }
   }
 
   @Builder
@@ -142,6 +195,7 @@ struct SearchResultPage {
               if (this.currentSort !== item.key) {
                 this.currentSort = item.key;
                 this.resultsScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+                this.publishSearchRoute();
                 this.doSearch(true);
               }
             }
@@ -164,6 +218,23 @@ struct SearchResultPage {
   resultContent() {
     Scroll(this.resultsScroller) {
       Column({ space: 12 }) {
+        if (this.keyword.length > 0 || this.categories.length > 0) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.categories, (category: string): void => {
+              Button(category + ' ×', { type: ButtonType.Capsule })
+                .height(32).fontSize(13).fontColor(this.appearanceColors.primary)
+                .backgroundColor(this.appearanceColors.tint)
+                .margin({ right: 8, bottom: 6 })
+                .accessibilityText('移除分类 ' + category)
+                .onClick((): void => this.removeCategory(category))
+            }, (category: string): string => category)
+            GlassActionButton({
+              label: '保存到常用搜索', buttonWidth: 144, buttonHeight: 32,
+              onActivate: (): void => { this.saveShortcut(); }
+            })
+            .margin({ right: 8, bottom: 6 })
+          }
+        }
         if (this.results.length === 0) {
           Column({ space: 12 }) {
             if (this.isLoading) {
@@ -173,7 +244,11 @@ struct SearchResultPage {
                 .fontSize(14)
                 .fontColor(COLOR_TEXT_HINT)
                 .textAlign(TextAlign.Center)
-              if (this.errorMsg.length > 0) {
+              if (this.keyword.length === 0 && this.categories.length === 0) {
+                Button('返回搜索', { type: ButtonType.Capsule })
+                  .fontSize(13).fontColor(this.appearanceColors.primary).backgroundColor(this.appearanceColors.tint)
+                  .onClick((): void => router.back())
+              } else if (this.errorMsg.length > 0) {
                 Button('重新加载', { type: ButtonType.Capsule })
                   .fontSize(13)
                   .fontColor(this.appearanceColors.primary)

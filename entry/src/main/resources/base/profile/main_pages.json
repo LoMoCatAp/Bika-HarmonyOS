@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/IndexPage",
+    "pages/StartupPage",
     "pages/LoginPage",
     "pages/RegisterPage",
     "pages/ComicDetailPage",

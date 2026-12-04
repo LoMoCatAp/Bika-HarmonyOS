@@ -1,6 +1,6 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../../common/AppearanceAccent';
 import { navigationBlurTitleBar } from '../../common/NavigationBlur';
-import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_DIVIDER } from '../../common/Constants';
+import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_DIVIDER, PROFILE_LIST_MAX_WIDTH } from '../../common/Constants';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { CHANGELOG_ENTRIES } from '../../common/Changelog';
 
@@ -150,7 +150,7 @@ export struct ProfileAboutPage {
           })
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
         }
-        .width('100%')
+        .width('100%').constraintSize({ maxWidth: PROFILE_LIST_MAX_WIDTH })
         .padding({ left: 16, right: 16, top: this.topSafeHeight + this.subpageContentTop, bottom: 40 })
       }
       .width('100%').height('100%')

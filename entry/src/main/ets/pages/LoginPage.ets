@@ -226,7 +226,7 @@ struct LoginPage {
       // ── 登录表单 ──
       Column() {
         Column() {
-          Text('BIKA')
+          Text('Bika')
             .fontSize(30)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.appearanceColors.primary)

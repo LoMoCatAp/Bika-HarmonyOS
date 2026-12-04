@@ -152,6 +152,33 @@ function pageHarness(t, tasks = [], api = {}) {
     }, getRecommendationsFor: async () => [], getComics: async () => ({ comics: [] }) } });
   return { ...h, page, messages, routes, writes, manager, setAccount: value => account = value };
 }
+test('legacy detail snapshots without uploader fields render immediately and preserve saved chapters', async t => {
+  const h = pageHarness(t, [task(5)]);
+  h.store.saveDetail('comic-1', detail());
+  h.store.saveChapters('comic-1', [chapter(5)]);
+  const metadataPath = path.join(h.directory, 'bika_metadata/comic-1.json');
+  const legacy = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+  delete legacy.detail.creatorId;
+  delete legacy.detail.creatorName;
+  const fileBeforeOpen = JSON.stringify(legacy);
+  fs.writeFileSync(metadataPath, fileBeforeOpen);
+
+  const loading = h.page.loadDetail();
+  assert.equal(h.page.comic.creatorId.length, 0);
+  assert.equal(h.page.comic.creatorName, '');
+  assert.equal(h.page.comic.title, '作品一');
+  assert.deepEqual(plain(h.page.chapters.map(item => item.order)), [5]);
+  await loading;
+  assert.equal(h.page.usingLocalDetail, true);
+  assert.equal(fs.readFileSync(metadataPath, 'utf8'), fileBeforeOpen);
+
+  h.store.saveDetail('comic-1', detail({ _creator: { _id: 'creator-1', name: '上传者' } }));
+  const current = h.store.resolve('comic-1', '', []);
+  assert.equal(current.comic.creatorId, 'creator-1');
+  assert.equal(current.comic.creatorName, '上传者');
+  assert.deepEqual(plain(current.chapters.map(item => item.order)), [5]);
+});
+
 test('offline details render before requests finish, remain usable after failure and do not change update baselines', async t => {
   const h = pageHarness(t, [task(5), task(7)]);
   const request = h.page.loadDetail(); assert.equal(h.page.comic.title, '旧下载作品');
@@ -197,12 +224,17 @@ test('late results cannot overwrite another comic or an account changed during t
 test('offline reader previous/next traverses only downloaded chapters and online navigation remains sequential', () => {
   const source = read('pages/ReaderPage.ets');
   const methods = section(source, '  private updateChapterButtons()', '  private onImageFailed(');
-  const { Reader } = load(`export class Reader {\n${methods}\n}`, {}, { Edge: { Top: 0 } });
+  const autoRead = section(source, '  private stopAutoReading()', '  private setAutoReading(');
+  const cleared = [];
+  const { Reader } = load(`export class Reader {\n${methods}\n${autoRead}\n}`, {}, {
+    Edge: { Top: 0 }, clearTimeout: id => cleared.push(id)
+  });
   const page = new Reader(); Object.assign(page, { currentOrder: 5, epsCount: 7, offlineOnly: true,
-    localChapterOrders: [5, 7], persistPageIndex() {}, publishCurrentReading() {},
+    localChapterOrders: [5, 7], autoReading: true, autoReadTimer: 12, persistPageIndex() {}, publishCurrentReading() {},
     scrollScroller: { scrollEdge() {} }, loadLocalChapter() {} });
   page.updateChapterButtons(); assert.equal(page.hasPrevChapter, false); assert.equal(page.hasNextChapter, true);
   page.goNextChapter(); assert.equal(page.currentOrder, 7); assert.equal(page.hasNextChapter, false);
+  assert.equal(page.autoReading, false); assert.deepEqual(cleared, [12]);
   page.goNextChapter(); assert.equal(page.currentOrder, 7); page.goPrevChapter(); assert.equal(page.currentOrder, 5);
   page.offlineOnly = false; page.updateChapterButtons(); page.goNextChapter(); assert.equal(page.currentOrder, 6);
 });

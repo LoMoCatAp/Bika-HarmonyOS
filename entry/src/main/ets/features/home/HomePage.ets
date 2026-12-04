@@ -75,9 +75,14 @@ export struct HomePage {
       return;
     }
     const request = ++this.avatarRequest;
+    const previous = AppStorage.get<string>('avatarUrl') ?? '';
     const user = await ApiService.getInstance().getUserProfile();
-    if (request === this.avatarRequest && this.isLoggedIn) {
-      AppStorage.setOrCreate('avatarUrl', user.avatar?.path ? buildImageUrl(user.avatar) : '');
+    if (request === this.avatarRequest && this.isLoggedIn && previous === (AppStorage.get<string>('avatarUrl') ?? '')) {
+      const url = user.avatar?.path ? buildImageUrl(user.avatar) : '';
+      const revisionPrefix = url + (url.includes('?') ? '&' : '?') + 'avatar_rev=';
+      if (!previous.startsWith(revisionPrefix)) {
+        AppStorage.setOrCreate('avatarUrl', url);
+      }
     }
   }
 
@@ -318,11 +323,12 @@ export struct HomePage {
       })
       if (this.isLoggedIn) {
         if (this.avatarUrl.length > 0) {
-          NetImage({ src: this.avatarUrl, fit: ImageFit.Cover, radius: 18, fillParent: true })
-            .width(36)
-            .height(36)
-            .accessibilityText('个人中心')
-            .onClick(() => { this.onGotoProfile(); })
+          ForEach([this.avatarUrl], (url: string): void => {
+            NetImage({ src: url, fit: ImageFit.Cover, radius: 18, fillParent: true })
+              .width(36).height(36)
+              .accessibilityText('个人中心')
+              .onClick(() => { this.onGotoProfile(); })
+          }, (url: string): string => url)
         } else {
           Image($r('app.media.ic_default_avatar'))
             .width(36)

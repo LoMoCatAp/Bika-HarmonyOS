@@ -1,9 +1,20 @@
 import { IMAGE_HOST_POOL } from '../common/Constants';
 
-export type ComicSearchKind = 'keyword' | 'author' | 'tag' | 'category';
+export type ComicSearchKind = 'keyword' | 'author' | 'tag' | 'category' | 'translator' | 'creator';
+
+export interface SearchShortcut {
+  id: string;
+  label: string;
+  keyword: string;
+  kind: ComicSearchKind;
+  displayName: string;
+  categories: string[];
+  sort: string;
+}
 
 export function normalizeComicSearchKind(value: string | undefined): ComicSearchKind {
-  return value === 'author' || value === 'tag' || value === 'category' ? value : 'keyword';
+  return value === 'author' || value === 'tag' || value === 'category' || value === 'translator' ||
+    value === 'creator' ? value : 'keyword';
 }
 
 function uniqueMetadataLabels(values: string[] | undefined): string[] {
@@ -53,10 +64,16 @@ export interface BikaComicSummary {
   thumb: BikaMedia;
 }
 
+interface ComicCreator {
+  _id?: string;
+  name?: string;
+}
+
 /** 漫画详情 */
 export interface BikaComicDetail extends BikaComicSummary {
   description?: string;
   chineseTeam?: string;
+  _creator?: ComicCreator;
   allowDownload?: boolean;
   isFavourite?: boolean;
   isLiked?: boolean;
@@ -113,6 +130,12 @@ export interface BikaComment {
   created_at?: string;
   isLiked?: boolean;
   _user?: BikaCommentUser;
+  _comic?: BikaCommentComic;
+}
+
+export interface BikaCommentComic {
+  _id: string;
+  title?: string;
 }
 
 /** 通知 */
@@ -216,6 +239,8 @@ export class ComicDetailViewModel extends ComicViewModel {
   description: string = '';
   tags: string[] = [];
   chineseTeam: string = '';
+  creatorId: string = '';
+  creatorName: string = '';
   updated_at: string = '';
 
   static fromDetail(detail: BikaComicDetail): ComicDetailViewModel {
@@ -232,7 +257,9 @@ export class ComicDetailViewModel extends ComicViewModel {
     vm.totalLikes = toNum(detail.totalLikes);
     vm.coverUrl = buildImageUrl(detail.thumb);
     vm.description = detail.description || '';
-    vm.chineseTeam = detail.chineseTeam || '';
+    vm.chineseTeam = detail.chineseTeam?.trim() ?? '';
+    vm.creatorId = detail._creator?._id ?? '';
+    vm.creatorName = detail._creator?.name ?? '';
     vm.updated_at = detail.updated_at || '';
     return vm;
   }

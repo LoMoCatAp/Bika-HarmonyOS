@@ -1,4 +1,5 @@
 import { preferences } from '@kit.ArkData';
+import { SearchShortcut } from '../models/Comic';
 import { Context } from '@kit.AbilityKit';
 import { AuthCredentials, CredentialStore } from './CredentialStore';
 
@@ -414,6 +415,28 @@ export class CacheManager {
   clearSearchHistory(): void {
     this.prefs?.deleteSync('search_history');
     this.prefs?.flushSync();
+  }
+
+  loadSearchShortcuts(): SearchShortcut[] {
+    try {
+      const shortcuts = JSON.parse(this.getString('search_shortcuts', '[]')) as SearchShortcut[];
+      return Array.isArray(shortcuts) ? shortcuts.filter((item: SearchShortcut): boolean =>
+        !!item && typeof item.id === 'string' && typeof item.keyword === 'string' &&
+        typeof item.label === 'string' && typeof item.displayName === 'string' &&
+        typeof item.sort === 'string' && Array.isArray(item.categories)) : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  saveSearchShortcut(shortcut: SearchShortcut): void {
+    const previous = this.loadSearchShortcuts().filter((item: SearchShortcut): boolean => item.id !== shortcut.id);
+    this.put('search_shortcuts', JSON.stringify([shortcut].concat(previous).slice(0, 20)));
+  }
+
+  removeSearchShortcut(id: string): void {
+    const remaining = this.loadSearchShortcuts().filter((item: SearchShortcut): boolean => item.id !== id);
+    this.put('search_shortcuts', JSON.stringify(remaining));
   }
 
   // ─── 首页频道自定义 ───

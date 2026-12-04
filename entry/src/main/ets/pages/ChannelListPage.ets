@@ -1,10 +1,12 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../common/AppearanceAccent';
 import { compatibleSheetOptions } from '../common/CompatibleMaterial';
 import { GlassNavigationHeader } from '../components/GlassNavigationHeader';
+import { DetailGlassCapsule } from '../components/DetailGlassCapsule';
 import { navigationBlurTitleBar } from '../common/NavigationBlur';
 import { router, ComponentContent } from '@kit.ArkUI';
 import { HdsNavigation, HdsNavigationTitleMode } from '@kit.UIDesignKit';
 import { ApiService } from '../network/ApiService';
+import { showImmersiveToast } from '../common/ImmersiveToast';
 import { ComicViewModel, BikaComicSummary, BikaKnightUser, buildImageUrl, isBlockedComic } from '../models/Comic';
 import { ComicCard } from '../components/ComicCard';
 import { ChannelControlCapsule } from '../components/ChannelControlCapsule';
@@ -36,7 +38,10 @@ interface ChannelListParams {
 }
 
 const LEADERBOARD_TABS: string[] = ['H24', 'D7', 'D30', 'knights'];
-const LEADERBOARD_TAB_LABELS: string[] = ['日榜 (24H)', '周榜 (7D)', '月榜 (30D)', '骑士榜'];
+const LEADERBOARD_TAB_LABELS: string[] = ['日榜', '周榜', '月榜', '骑士榜'];
+const KNIGHT_RANK_WIDTH: number = 36;
+const KNIGHT_UPLOAD_WIDTH: number = 86;
+const KNIGHT_LIST_MAX_WIDTH: number = 640;
 
 // 原生 Refresh 仅管理拉动与刷新状态；可见提示单独按实际拉动距离绘制。
 @Builder
@@ -78,6 +83,9 @@ struct ChannelListPage {
     '歐美', 'Cosplay', '重口地帶'
   ];
   @StorageProp('topSafeHeight') topSafeHeight: number = 0;
+  @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 0;
+  @StorageProp('bika_animations') animationsOn: boolean = true;
+  private leaderboardRequestId: number = 0;
   @StorageProp('bika_material_level') materialLevel: string = 'EXQUISITE';
   @StorageProp('bika_material_style') materialStyle: string = 'THIN';
   private apiService: ApiService = ApiService.getInstance();
@@ -97,6 +105,7 @@ struct ChannelListPage {
   }
 
   aboutToDisappear(): void {
+    this.leaderboardRequestId++;
     this.refreshContent?.dispose();
     this.refreshContent = undefined;
     this.refreshPullOffset = 0;
@@ -201,6 +210,10 @@ struct ChannelListPage {
   }
 
   private async load(reset: boolean): Promise<void> {
+    if (this.kind === 'leaderboard') {
+      await this.loadLeaderboard();
+      return;
+    }
     if (this.isLoading) {
       return;
     }
@@ -228,6 +241,14 @@ struct ChannelListPage {
    * 也不额外置 true，只负责在加载完成/失败后复位。
    */
   private async onPullRefresh(): Promise<void> {
+    if (this.kind === 'leaderboard') {
+      try {
+        await this.loadLeaderboard();
+      } finally {
+        this.refreshing = false;
+      }
+      return;
+    }
     this.currentPage = 1;
     this.hasMore = false;
     try {
@@ -241,15 +262,40 @@ struct ChannelListPage {
     }
   }
 
+  private async loadLeaderboard(): Promise<void> {
+    const tab = this.leaderboardTab;
+    const requestId = ++this.leaderboardRequestId;
+    this.isLoading = true;
+    this.errorMsg = '';
+    try {
+      if (tab === 3) {
+        const knights = await this.apiService.getKnightLeaderboard();
+        if (requestId === this.leaderboardRequestId) {
+          this.knights = knights;
+        }
+      } else {
+        const comics = await this.apiService.getLeaderboard(LEADERBOARD_TABS[tab]);
+        if (requestId === this.leaderboardRequestId) {
+          this.comics = comics
+            .filter((comic: BikaComicSummary): boolean => !isBlockedComic(comic.tags))
+            .map((comic: BikaComicSummary): ComicViewModel => ComicViewModel.fromSummary(comic));
+        }
+      }
+    } catch (err) {
+      if (requestId === this.leaderboardRequestId) {
+        this.errorMsg = (err as Error).message || '加载失败';
+        console.error('[ChannelListPage] leaderboard load failed: ' + this.errorMsg);
+      }
+    } finally {
+      if (requestId === this.leaderboardRequestId) {
+        this.isLoading = false;
+      }
+    }
+  }
+
   private async doLoad(reset: boolean): Promise<void> {
     let vms: ComicViewModel[] = [];
-    if (this.kind === 'leaderboard' && this.leaderboardTab === 3) {
-      this.knights = await this.apiService.getKnightLeaderboard();
-    } else if (this.kind === 'leaderboard') {
-      vms = (await this.apiService.getLeaderboard(LEADERBOARD_TABS[this.leaderboardTab]))
-        .filter((c: BikaComicSummary) => !isBlockedComic(c.tags))
-        .map((c: BikaComicSummary) => ComicViewModel.fromSummary(c));
-    } else if (this.kind === 'random') {
+    if (this.kind === 'random') {
       vms = (await this.apiService.getRandomComics())
         .filter((c: BikaComicSummary) => !isBlockedComic(c.tags))
         .map((c: BikaComicSummary) => ComicViewModel.fromSummary(c));
@@ -291,6 +337,7 @@ struct ChannelListPage {
       return;
     }
     this.leaderboardTab = index;
+    this.comics = [];
     this.load(true);
   }
 
@@ -394,6 +441,128 @@ struct ChannelListPage {
   }
 
   @Builder
+  knightTableHeader() {
+    Row() {
+      Row({ space: 8 }) {
+        Text('排名').width(KNIGHT_RANK_WIDTH).textAlign(TextAlign.Center)
+          .fontSize(12).fontColor(COLOR_TEXT_SECONDARY)
+        Text('骑士').layoutWeight(1).fontSize(12).fontColor(COLOR_TEXT_SECONDARY)
+        Text('上传作品').width(KNIGHT_UPLOAD_WIDTH).textAlign(TextAlign.End)
+          .fontSize(12).fontColor(COLOR_TEXT_SECONDARY)
+      }
+      .width('100%').constraintSize({ maxWidth: KNIGHT_LIST_MAX_WIDTH })
+      .padding({ left: 16, right: 16, bottom: 8 })
+    }
+    .width('100%').justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  knightUploadAction(knight: BikaKnightUser) {
+    Button({ type: ButtonType.Capsule }) {
+      Stack({ alignContent: Alignment.End }) {
+        Text((knight.comicsUploaded ?? 0).toLocaleString())
+          .width('100%').textAlign(TextAlign.Center).padding({ left: 18, right: 18 })
+          .fontSize(13).maxFontScale(1.3).fontWeight(FontWeight.Bold).fontColor(this.appearanceColors.primary)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12).fontColor([this.appearanceColors.primary]).margin({ right: 6 })
+      }
+      .width('100%').height('100%')
+    }
+    .width('100%').height(38).padding(0).backgroundColor(Color.Transparent)
+    .enabled(!!knight._id)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.animationsOn ? 0.96 : 1 })
+    .accessibilityText('查看' + (knight.name || '此用户') + '上传的作品，' + (knight.comicsUploaded ?? 0) + ' 部')
+    .onClick((): void => {
+      router.pushUrl({ url: 'pages/SearchResultPage', params: {
+        keyword: knight._id, searchKind: 'creator', searchDisplayName: knight.name ?? ''
+      } }).catch((): void => {
+        showImmersiveToast({ message: '打开作品列表失败，请重试', duration: 1600 });
+      });
+    })
+  }
+
+  @Builder
+  knightRow(knight: BikaKnightUser, index: number) {
+    Row() {
+      Column() {
+        Divider().color(COLOR_DIVIDER).height(1)
+        Row({ space: 8 }) {
+          Text(String(index + 1))
+            .fontSize(15).fontWeight(FontWeight.Bold)
+            .fontColor(index < 3 ? this.appearanceColors.primary : COLOR_TEXT_SECONDARY)
+            .width(KNIGHT_RANK_WIDTH).textAlign(TextAlign.Center)
+            .accessibilityText('第 ' + (index + 1) + ' 名')
+          if (knight.avatar?.path) {
+            NetImage({
+              src: buildImageUrl(knight.avatar),
+              fit: ImageFit.Cover, radius: 18, fillParent: true
+            }).width(36).height(36)
+          } else {
+            Image($r('app.media.ic_default_avatar'))
+              .width(36).height(36).borderRadius(18).objectFit(ImageFit.Cover)
+          }
+          Column({ space: 3 }) {
+            Text(knight.name || '匿名')
+              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(COLOR_TEXT_TITLE)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('LV. ' + (knight.level ?? 0) + (knight.title ? ' · ' + knight.title : ''))
+              .fontSize(12).fontColor(COLOR_TEXT_SECONDARY)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1).alignItems(HorizontalAlign.Start)
+          DetailGlassCapsule({
+            capsuleWidth: KNIGHT_UPLOAD_WIDTH, capsuleHeight: 38,
+            content: (): void => { this.knightUploadAction(knight); }
+          })
+        }
+        .width('100%').constraintSize({ minHeight: 60 })
+        .padding({ top: 8, bottom: 8 })
+      }
+      .width('100%').constraintSize({ maxWidth: KNIGHT_LIST_MAX_WIDTH })
+      .padding({ left: 16, right: 16 })
+    }
+    .width('100%').justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  knightList() {
+    List({ scroller: this.knightsScroller }) {
+      if (this.knights.length > 0) {
+        ListItem() {
+          this.knightTableHeader()
+        }
+        ForEach(this.knights, (knight: BikaKnightUser, index: number): void => {
+          ListItem() {
+            this.knightRow(knight, index)
+          }
+        }, (knight: BikaKnightUser, index: number): string => knight._id + ':' + index + ':' + knight.name + ':' +
+          (knight.level ?? 0) + ':' + (knight.title ?? '') + ':' + (knight.comicsUploaded ?? 0) + ':' +
+          (knight.avatar?.fileServer ?? '') + ':' + (knight.avatar?.path ?? ''))
+      } else {
+        ListItem() {
+          Column() {
+            if (this.isLoading) {
+              LoadingProgress().width(28).height(28).color(this.appearanceColors.primary)
+                .accessibilityText('加载骑士榜中')
+            } else {
+              Text('暂无骑士榜数据').fontSize(14).fontColor(COLOR_TEXT_SECONDARY)
+            }
+          }
+          .width('100%').padding({ top: 60, bottom: 40 })
+        }
+      }
+    }
+    .width('100%').height('100%')
+    .contentStartOffset(this.controlsHeight() + 8)
+    .contentEndOffset(this.bottomSafeHeight + 12)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .scrollBar(BarState.Off)
+    .clip(false)
+    .cachedCount(3, true)
+  }
+
+  @Builder
   contentArea() {
     if (this.errorMsg.length > 0) {
       Column({ space: 12 }) {
@@ -414,84 +583,7 @@ struct ChannelListPage {
       .padding({ top: this.controlsHeight() + 60 })
       .alignItems(HorizontalAlign.Center)
     } else if (this.kind === 'leaderboard' && this.leaderboardTab === 3) {
-      if (this.knights.length === 0 && this.isLoading) {
-        Column() {
-          LoadingProgress().width(40).height(40).color(this.appearanceColors.primary)
-        }
-        .width('100%')
-        .padding({ top: this.controlsHeight() + 60 })
-        .alignItems(HorizontalAlign.Center)
-      } else {
-        Column() {
-        List({ space: 0, scroller: this.knightsScroller }) {
-          ForEach(this.knights, (knight: BikaKnightUser, index: number) => {
-            ListItem() {
-              Row() {
-                Text(String(index + 1))
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(index < 3 ? this.appearanceColors.primary : COLOR_TEXT_HINT)
-                  .width(36)
-                  .textAlign(TextAlign.Center)
-
-                if (knight.avatar && knight.avatar.path) {
-                  NetImage({
-                    src: buildImageUrl(knight.avatar),
-                    fit: ImageFit.Cover,
-                    radius: 22,
-                    fillParent: true
-                  })
-                    .width(44)
-                    .height(44)
-                } else {
-                  Image($r('app.media.ic_default_avatar'))
-                    .width(44)
-                    .height(44)
-                    .borderRadius(22)
-                    .objectFit(ImageFit.Cover)
-                }
-
-                Column({ space: 2 }) {
-                  Text(knight.name || '匿名')
-                    .fontSize(15)
-                    .fontColor(COLOR_TEXT_TITLE)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text('LV.' + (knight.level ?? 0) + (knight.title ? ' · ' + knight.title : ''))
-                    .fontSize(11)
-                    .fontColor(COLOR_TEXT_HINT)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .margin({ left: 12 })
-                .layoutWeight(1)
-
-                Text('上传 ' + (knight.comicsUploaded ?? 0))
-                  .fontSize(12)
-                  .fontColor(COLOR_TEXT_SECONDARY)
-              }
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            }
-            if (index < this.knights.length - 1) {
-              ListItem() {
-                Divider().height(1).color(COLOR_DIVIDER).margin({ left: 96 })
-              }
-            }
-          }, (knight: BikaKnightUser) => knight._id)
-        }
-        .width('100%')
-        .height('100%')
-        .contentStartOffset(this.controlsHeight())
-        .clip(false)
-        .cachedCount(3, true)
-        .backgroundColor(COLOR_CARD)
-        .borderRadius(18)
-        .border({ width: 1, color: COLOR_DIVIDER })
-        }
-        .width('100%')
-        .height('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-      }
+      this.knightList()
     } else if (this.comics.length === 0 && this.isLoading) {
       Column() {
         LoadingProgress().width(40).height(40).color(this.appearanceColors.primary)
@@ -586,7 +678,7 @@ struct ChannelListPage {
             .clip(false)
             .onRefreshing(() => { this.onPullRefresh(); })
 
-            if (this.isLoading) {
+            if (this.isLoading && (this.kind !== 'leaderboard' || this.leaderboardTab !== 3)) {
               Row({ space: 6 }) {
                 LoadingProgress()
                   .width(16)

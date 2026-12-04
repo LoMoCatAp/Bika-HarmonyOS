@@ -1,10 +1,10 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../common/AppearanceAccent';
 import { router, promptAction, curves, window, ComponentContent } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
-import { HdsNavigation, HdsNavigationTitleMode } from '@kit.UIDesignKit';
+import { HdsNavigation, HdsNavDestination, HdsNavigationTitleMode } from '@kit.UIDesignKit';
 import { navigationBlurTitleBar } from '../common/NavigationBlur';
 import { systemShare } from '@kit.ShareKit';
-import { showImmersiveToast } from '../common/ImmersiveToast';
+import { showImmersiveDialog, showImmersiveToast } from '../common/ImmersiveToast';
 import { ApiService } from '../network/ApiService';
 import { ComicDetailViewModel, EpViewModel, ComicViewModel, ComicSearchKind, BikaComicSummary, BikaComment, buildImageUrl } from '../models/Comic';
 import { CacheManager } from '../common/CacheManager';
@@ -12,11 +12,13 @@ import { ChapterUpdateBadge } from '../components/ChapterUpdateBadge';
 import { DownloadManager } from '../common/DownloadManager';
 import { ComicDetailStore } from '../common/ComicDetailStore';
 import { publishContinuationRoute, ROUTE_COMIC_DETAIL } from '../common/ContinuationState';
+import { GlassActionButton } from '../components/GlassActionButton';
+import { GlassNavigationHeader } from '../components/GlassNavigationHeader';
 import { NetImage } from '../components/NetImage';
 import { ComicCard } from '../components/ComicCard';
 import { ChapterDownloadSheet } from '../components/ChapterDownloadSheet';
 import { ChannelControlCapsule } from '../components/ChannelControlCapsule';
-import { compatibleSheetOptions } from '../common/CompatibleMaterial';
+import { compatibleMenuOptions, compatibleSheetOptions } from '../common/CompatibleMaterial';
 import { DetailGlassCapsule, DetailBarBackground } from '../components/DetailGlassCapsule';
 import {
   COLOR_TEXT_HINT,
@@ -26,8 +28,7 @@ import {
   COLOR_BG,
   COLOR_CARD,
   COLOR_INPUT_BG,
-  COLOR_DIVIDER,
-  COLOR_WHITE
+  COLOR_DIVIDER
 } from '../common/Constants';
 
 /**
@@ -35,9 +36,29 @@ import {
  * 封面与氛围背景只属于详情页，章节和评论保留独立滚动位置。
  */
 
+const COMMENT_REPLIES_DESTINATION = 'CommentReplies';
+
 interface DetailRouterParams {
   comicId: string;
   comicTitle: string;
+  openComments?: boolean;
+}
+
+interface CommentLikeState {
+  liked: boolean;
+  count: number;
+  pulse: number;
+  revision: number;
+  pending: boolean;
+}
+
+interface CommentReplyThread {
+  comments: BikaComment[];
+  page: number;
+  pages: number;
+  loading: boolean;
+  retryPage: number;
+  requestId: number;
 }
 
 /** 阅读器路由参数 */
@@ -105,13 +126,18 @@ struct ComicDetailPage {
   @State detailSheetKind: string = '';
   @State showDetailSheet: boolean = false;
   /** 评论交互 */
-  @State showCommentSheet: boolean = false;
   @State commentInput: string = '';
   @State commentSending: boolean = false;
   @State replyTarget: BikaComment | null = null;
-  @State expandedReplies: string[] = [];
-  @State repliesMap: Record<string, BikaComment[]> = {};
-  @State repliesLoadingId: string = '';
+  @State replyRoot: BikaComment | null = null;
+  private replyParentId: string = '';
+  @State replyThreads: Record<string, CommentReplyThread> = {};
+  @State reportedComments: string[] = [];
+  private commentRequestId: number = 0;
+  private replyRequestId: number = 0;
+  @State commentLikes: Record<string, CommentLikeState> = {};
+  private commentLikeRevision: number = 0;
+  private pendingCommentReports: Set<string> = new Set<string>();
   @StorageProp('topSafeHeight') topSafeHeight: number = 0;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 0;
   @StorageProp('bika_animations') animationsOn: boolean = true;
@@ -129,6 +155,7 @@ struct ComicDetailPage {
   @State detailLeftInset: number = 0;
   @State detailRightInset: number = 0;
   private tabsController: TabsController = new TabsController();
+  private detailNavigationStack: NavPathStack = new NavPathStack();
   private readonly detailBarBackground: DetailBarBackground = new DetailBarBackground();
   private detailWindow: window.Window | undefined = undefined;
   private observingWindow: boolean = false;
@@ -142,6 +169,7 @@ struct ComicDetailPage {
   private detailScroller: Scroller = new Scroller();
   private chapterScroller: Scroller = new Scroller();
   private commentScroller: Scroller = new Scroller();
+  private replyScroller: Scroller = new Scroller();
   private commentRefreshContent: ComponentContent<Object> | undefined = undefined;
 
   /** 应用接续：本页可见即发布「当前页面」（从阅读器返回时也会重新发布） */
@@ -160,6 +188,10 @@ struct ComicDetailPage {
   if(params) {
     this.comicId = params.comicId;
     this.comicTitle = params.comicTitle || '详情';
+    if (params.openComments === true) {
+      this.contentTabIndex = 2;
+      this.setDetailTab(2);
+    }
   }
     this.cacheManager = await CacheManager.getInstance();
   this.loadDetail();
@@ -168,6 +200,9 @@ struct ComicDetailPage {
 
 aboutToDisappear(): void {
   this.detailRequestId++;
+  this.commentRequestId++;
+  this.commentLikes = {};
+  this.replyThreads = {};
   this.commentRefreshContent?.dispose();
   this.commentRefreshContent = undefined;
   this.observingWindow = false;
@@ -233,6 +268,12 @@ this.detailRightInset = this.getUIContext().px2vp(Math.max(
   private bottomControlsHeight(): number {
   return this.detailBottomInset + 68;
 }
+
+  private detailListPadding(): Padding {
+    const availableWidth = this.detailWidth - this.detailLeftInset - this.detailRightInset;
+    const sidePadding = 16 + Math.max(0, (availableWidth - 760) / 2);
+    return { left: this.detailLeftInset + sidePadding, right: this.detailRightInset + sidePadding };
+  }
 
   private setDetailTab(index: number): void {
   this.currentTab = index;
@@ -392,48 +433,61 @@ if (this.isCurrentDetailRequest(requestId, comicId, account)) {
     && (this.cacheManager?.getEmail() ?? '') === account;
 }
 
-  private openMetadataSearch(value: string, kind: ComicSearchKind): void {
+  private openMetadataSearch(value: string, kind: ComicSearchKind, displayName: string = ''): void {
   const keyword = value.trim();
   if(this.openingMetadataSearch || keyword.length === 0 || (kind === 'author' && keyword === '未知作者')) {
   return;
 }
 this.openingMetadataSearch = true;
-router.pushUrl({ url: 'pages/SearchResultPage', params: { keyword: keyword, searchKind: kind } })
+router.pushUrl({ url: 'pages/SearchResultPage', params: { keyword: keyword, searchKind: kind, searchDisplayName: displayName } })
   .catch((_err: Error): void => {
     this.openingMetadataSearch = false;
     showImmersiveToast({ message: '打开搜索失败，请重试', duration: 1600 });
   });
   }
 
-  async loadComments(reset: boolean = true): Promise < void> {
-  if(this.commentsLoading) {
-  return;
-}
-const comicId = this.comicId;
-const account = this.cacheManager?.getEmail() ?? '';
-this.commentsLoading = true;
-this.commentsError = '';
-try {
-  if (reset) {
-    this.commentPage = 1;
+  async loadComments(reset: boolean = true): Promise<void> {
+    if (!reset && (this.commentsLoading || !this.commentHasMore)) {
+      return;
+    }
+    const request = ++this.commentRequestId;
+    const comic = this.comicId;
+    const account = this.cacheManager?.getEmail() ?? '';
+    const page = reset ? 1 : this.commentPage + 1;
+    const likeRevision = this.commentLikeRevision;
+    this.commentsLoading = true;
+    this.commentsError = '';
+    try {
+      const result = await this.apiService.getComicComments(comic, page);
+      if (request !== this.commentRequestId || comic !== this.comicId ||
+        account !== (this.cacheManager?.getEmail() ?? '')) {
+        return;
+      }
+      this.syncCommentLikes(result.docs, likeRevision);
+      this.comments = this.mergeComments(reset ? [] : this.comments, result.docs);
+      this.commentPage = page;
+      this.commentHasMore = page < result.pages;
+    } catch (_err) {
+      if (request === this.commentRequestId && comic === this.comicId &&
+        account === (this.cacheManager?.getEmail() ?? '')) {
+        this.commentsError = reset ? '评论加载失败，下拉重试' : '加载更多失败';
+      }
+    } finally {
+      if (request === this.commentRequestId) {
+        this.commentsLoading = false;
+      }
+    }
   }
-  let result = await this.apiService.getComicComments(comicId, this.commentPage);
-  if (comicId !== this.comicId || account !== (this.cacheManager?.getEmail() ?? '')) {
-    return;
-  }
-  this.comments = reset ? result.docs : this.comments.concat(result.docs);
-  this.commentHasMore = this.commentPage < result.pages;
-  if (reset) {
-    this.commentPage = 1;
-  }
-} catch (err) {
-  if (comicId === this.comicId && account === (this.cacheManager?.getEmail() ?? '')) {
-    this.commentsError = '评论加载失败，下拉重试';
-  }
-  console.warn('[ComicDetailPage] comments unavailable');
-} finally {
-  this.commentsLoading = false;
-}
+
+  private mergeComments(previous: BikaComment[], next: BikaComment[]): BikaComment[] {
+    const seen = new Set<string>(previous.map((item: BikaComment): string => item._id));
+    return previous.concat(next.filter((item: BikaComment): boolean => {
+      if (!item?._id || seen.has(item._id)) {
+        return false;
+      }
+      seen.add(item._id);
+      return true;
+    }));
   }
 
   /**
@@ -443,7 +497,6 @@ try {
    */
   private async refreshComments(): Promise < void> {
   try {
-    this.commentPage = 1;
     await this.loadComments(true);
   } finally {
     this.commentsRefreshing = false;
@@ -457,7 +510,9 @@ sortedComments(): BikaComment[] {
     list.sort((a: BikaComment, b: BikaComment) =>
       (a.created_at ?? '').localeCompare(b.created_at ?? ''));
   } else if (this.commentSort === 'ld') {
-    list.sort((a: BikaComment, b: BikaComment) => (b.likesCount ?? 0) - (a.likesCount ?? 0));
+    list.sort((a: BikaComment, b: BikaComment) =>
+      (this.commentLikes[b._id]?.count ?? b.likesCount ?? 0) -
+      (this.commentLikes[a._id]?.count ?? a.likesCount ?? 0));
   } else {
     list.sort((a: BikaComment, b: BikaComment) =>
       (b.created_at ?? '').localeCompare(a.created_at ?? ''));
@@ -467,103 +522,236 @@ sortedComments(): BikaComment[] {
 
   // ── 评论交互 ──
 
-  /** 点赞/取消点赞一条评论（主评论或子回复） */
-  async onToggleCommentLike(commentId: string, isChild: boolean): Promise < void> {
-  try {
-    await this.apiService.toggleCommentLike(commentId);
-    if(isChild) {
-      let parentId = this.findParentId(commentId);
-      if (parentId.length === 0) {
+  private copyCommentLikes(): Record<string, CommentLikeState> {
+    const copy: Record<string, CommentLikeState> = {};
+    for (const id of Object.keys(this.commentLikes)) {
+      copy[id] = this.commentLikes[id];
+    }
+    return copy;
+  }
+
+  private syncCommentLikes(comments: BikaComment[], readRevision: number): void {
+    const next = this.copyCommentLikes();
+    let changed = false;
+    for (const comment of comments) {
+      if (!comment?._id) {
+        continue;
+      }
+      const current = next[comment._id];
+      // 刷新可能早于点赞请求，避免旧计数盖住正在发送或刚确认的状态。
+      if (current?.pending || (current?.revision ?? 0) > readRevision) {
+        continue;
+      }
+      const liked = comment.isLiked === true;
+      const count = Math.max(0, comment.likesCount ?? 0);
+      if (current === undefined || current.liked !== liked || current.count !== count) {
+        next[comment._id] = {
+          liked: liked, count: count, pulse: current?.pulse ?? -1,
+          revision: current?.revision ?? 0, pending: false
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.commentLikes = next;
+    }
+  }
+
+  private setCommentLike(commentId: string, state: CommentLikeState): void {
+    const next = this.copyCommentLikes();
+    next[commentId] = state;
+    this.commentLikes = next;
+  }
+
+  async onToggleCommentLike(commentId: string): Promise<void> {
+    const previous = this.commentLikes[commentId];
+    if (previous === undefined || previous.pending) {
+      return;
+    }
+    if (!this.apiService.isLoggedIn()) {
+      router.pushUrl({ url: 'pages/LoginPage' });
+      return;
+    }
+    const account = this.cacheManager?.getEmail() ?? '';
+    const pulse = ++this.commentLikeRevision;
+    const target = !previous.liked;
+    const optimisticCount = Math.max(0, previous.count + (target ? 1 : -1));
+    this.setCommentLike(commentId, {
+      liked: target, count: optimisticCount, pulse: pulse, revision: pulse, pending: true
+    });
+
+    let confirmed = previous.liked;
+    let failed = false;
+    try {
+      confirmed = await this.apiService.toggleCommentLike(commentId) ?? target;
+    } catch (_err) {
+      failed = true;
+    }
+    if (this.commentLikes[commentId]?.pulse !== pulse) {
+      return;
+    }
+    const sameAccount = account === (this.cacheManager?.getEmail() ?? '');
+    if (!sameAccount) {
+      confirmed = previous.liked;
+    }
+    this.setCommentLike(commentId, {
+      liked: confirmed, count: confirmed === target ? optimisticCount : previous.count,
+      pulse: pulse, revision: ++this.commentLikeRevision, pending: false
+    });
+    if (failed && sameAccount) {
+      showImmersiveToast({ message: '点赞操作失败，请重试', duration: 1600 });
+    }
+  }
+
+  private updateRootComment(commentId: string, update: (item: BikaComment) => BikaComment): void {
+    this.comments = this.comments.map((item: BikaComment): BikaComment =>
+      item._id === commentId ? update(item) : item);
+    const root = this.replyRoot;
+    if (root !== null && root._id === commentId) {
+      this.replyRoot = this.comments.find((item: BikaComment): boolean => item._id === commentId) ?? update(root);
+    }
+  }
+
+  private setReplyThread(commentId: string, thread: CommentReplyThread): void {
+    const next: Record<string, CommentReplyThread> = {};
+    for (const id of Object.keys(this.replyThreads)) {
+      next[id] = this.replyThreads[id];
+    }
+    next[commentId] = thread;
+    this.replyThreads = next;
+  }
+
+  private async loadReplies(commentId: string, reset: boolean = false): Promise<void> {
+    const previous: CommentReplyThread = this.replyThreads[commentId] ?? {
+      comments: [], page: 0, pages: 1, loading: false, retryPage: 0, requestId: 0
+    };
+    if (!reset && (previous.loading || (previous.retryPage === 0 && previous.page >= previous.pages))) {
+      return;
+    }
+    const requestId = ++this.replyRequestId;
+    const page = reset ? 1 : previous.retryPage || previous.page + 1;
+    const likeRevision = this.commentLikeRevision;
+    const comic = this.comicId;
+    const account = this.cacheManager?.getEmail() ?? '';
+    this.setReplyThread(commentId, {
+      comments: previous.comments, page: previous.page, pages: previous.pages,
+      loading: true, retryPage: 0, requestId: requestId
+    });
+    try {
+      const result = await this.apiService.getCommentChildren(commentId, page);
+      const current = this.replyThreads[commentId];
+      if (current?.requestId !== requestId || comic !== this.comicId ||
+        account !== (this.cacheManager?.getEmail() ?? '')) {
         return;
       }
-      let replies = this.repliesMap[parentId] ? this.repliesMap[parentId] : [];
-      for (let i = 0; i < replies.length; i++) {
-        if (replies[i]._id === commentId) {
-          let updated: BikaComment = {
-            _id: replies[i]._id,
-            content: replies[i].content,
-            likesCount: replies[i].isLiked ? (replies[i].likesCount ?? 1) - 1 : (replies[i].likesCount ?? 0) + 1,
-            totalComments: replies[i].totalComments,
-            created_at: replies[i].created_at,
-            isLiked: !replies[i].isLiked,
-            _user: replies[i]._user
-          };
-          replies[i] = updated;
-          let newMap: Record<string, BikaComment[]> = {};
-          let keys = Object.keys(this.repliesMap);
-          for (let k of keys) {
-            newMap[k] = this.repliesMap[k];
-          }
-          newMap[parentId] = replies.slice();
-          this.repliesMap = newMap;
-          break;
-        }
-      }
-    } else {
-      for(let i = 0; i <this.comments.length; i++) {
-  if (this.comments[i]._id === commentId) {
-    let updated: BikaComment = {
-      _id: this.comments[i]._id,
-      content: this.comments[i].content,
-      likesCount: this.comments[i].isLiked ? (this.comments[i].likesCount ?? 1) - 1 : (this.comments[i].likesCount ?? 0) + 1,
-      totalComments: this.comments[i].totalComments,
-      created_at: this.comments[i].created_at,
-      isLiked: !this.comments[i].isLiked,
-      _user: this.comments[i]._user
-    };
-    this.comments[i] = updated;
-    break;
-  }
-}
-      }
-    } catch (err) {
-  showImmersiveToast({ message: (err as Error).message || '操作失败', duration: 2000 });
-}
-  }
-
-  /** 找到某条子回复所属的主评论 id */
-  private findParentId(childId: string): string {
-  let keys = Object.keys(this.repliesMap);
-  for (let k of keys) {
-    let list = this.repliesMap[k];
-    for (let r of list) {
-      if (r._id === childId) {
-        return k;
+      this.syncCommentLikes(result.docs, likeRevision);
+      this.setReplyThread(commentId, {
+        comments: this.mergeComments(page === 1 ? [] : current.comments, result.docs), page: page,
+        pages: result.pages, loading: false, retryPage: 0, requestId: requestId
+      });
+    } catch (_err) {
+      const current = this.replyThreads[commentId];
+      if (current?.requestId === requestId && comic === this.comicId &&
+        account === (this.cacheManager?.getEmail() ?? '')) {
+        this.setReplyThread(commentId, {
+          comments: current.comments, page: current.page, pages: current.pages,
+          loading: false, retryPage: page, requestId: requestId
+        });
       }
     }
   }
-  return '';
-}
 
-  /** 展开/收起评论的子回复 */
-  async toggleReplies(commentId: string): Promise < void> {
-  let idx = this.expandedReplies.indexOf(commentId);
-  if(idx >= 0) {
-  this.expandedReplies.splice(idx, 1);
-  return;
-}
-this.expandedReplies.push(commentId);
-if (!this.repliesMap[commentId]) {
-  this.repliesLoadingId = commentId;
-  try {
-    let children = await this.apiService.getCommentChildren(commentId, 1);
-    let newMap: Record<string, BikaComment[]> = {};
-    let keys = Object.keys(this.repliesMap);
-    for (let k of keys) {
-      newMap[k] = this.repliesMap[k];
+  private openReplyThread(comment: BikaComment): void {
+    if (this.detailNavigationStack.size() > 0) {
+      return;
     }
-    newMap[commentId] = children;
-    this.repliesMap = newMap;
-  } catch (err) {
-    console.warn('[ComicDetailPage] replies failed: ' + JSON.stringify(err));
-  } finally {
-    this.repliesLoadingId = '';
+    this.replyRoot = comment;
+    this.detailNavigationStack.pushPath({ name: COMMENT_REPLIES_DESTINATION }, this.animationsOn);
+    if (this.replyThreads[comment._id] === undefined) {
+      this.loadReplies(comment._id);
+    }
   }
-}
+
+  private closeReplyThread(): void {
+    if (this.detailNavigationStack.size() > 0) {
+      this.detailNavigationStack.pop(this.animationsOn);
+    }
+  }
+
+  private currentReplyRoot(snapshot: BikaComment): BikaComment {
+    return this.comments.find((item: BikaComment): boolean => item._id === snapshot._id) ?? snapshot;
+  }
+
+  private async confirmCommentReport(commentId: string): Promise<void> {
+    if (this.pendingCommentReports.has(commentId) || this.reportedComments.includes(commentId)) {
+      return;
+    }
+    if (!this.apiService.isLoggedIn()) {
+      router.pushUrl({ url: 'pages/LoginPage' });
+      return;
+    }
+    const account = this.cacheManager?.getEmail() ?? '';
+    const comic = this.comicId;
+    this.pendingCommentReports.add(commentId);
+    let submitting = false;
+    try {
+      const choice = await showImmersiveDialog({
+        title: '举报评论', message: '确定举报这条评论吗？',
+        buttons: [{ text: '取消', color: COLOR_TEXT_SECONDARY },
+          { text: '举报', color: this.appearanceColors.primary }]
+      });
+      if (choice.index !== 1 || account !== (this.cacheManager?.getEmail() ?? '') ||
+        comic !== this.comicId || !this.apiService.isLoggedIn()) {
+        return;
+      }
+      submitting = true;
+      await this.apiService.reportComment(commentId);
+      if (account === (this.cacheManager?.getEmail() ?? '') && comic === this.comicId) {
+        this.reportedComments = this.reportedComments.concat(commentId);
+        showImmersiveToast({ message: '举报已提交', duration: 1600 });
+      }
+    } catch (_err) {
+      if (submitting && account === (this.cacheManager?.getEmail() ?? '') && comic === this.comicId) {
+        showImmersiveToast({ message: '举报未确认，请稍后重试', duration: 1600 });
+      }
+    } finally {
+      this.pendingCommentReports.delete(commentId);
+    }
+  }
+
+  private commentMenu(comment: BikaComment): MenuElement[] {
+    return [
+      { value: '分享评论', action: (): void => { this.shareComment(comment); } },
+      { value: this.reportedComments.includes(comment._id) ? '已举报' : '举报',
+        enabled: !this.reportedComments.includes(comment._id),
+        action: (): void => { this.confirmCommentReport(comment._id); } }
+    ];
+  }
+
+  @Builder
+  commentMoreButton(comment: BikaComment) {
+    DetailGlassCapsule({
+      capsuleWidth: 36, capsuleHeight: 36, fallbackColor: COLOR_INPUT_BG,
+      content: (): void => { this.commentMoreAction(comment); }
+    })
+  }
+
+  @Builder
+  commentMoreAction(comment: BikaComment) {
+    Button('···', { type: ButtonType.Capsule })
+      .fontSize(18).fontWeight(FontWeight.Bold).fontColor(COLOR_TEXT_SECONDARY)
+      .width('100%').height(36).padding(0).backgroundColor(Color.Transparent)
+      .accessibilityText('更多评论操作')
+      .bindMenu(this.commentMenu(comment), compatibleMenuOptions({
+        placement: Placement.BottomRight, showInSubWindow: false
+      }, this.materialStyle, this.materialLevel))
   }
 
 /** 打开评论输入弹窗（replyTarget 为 null 时发表新评论） */
-openCommentSheet(replyTarget: BikaComment | null): void {
+openCommentSheet(replyTarget: BikaComment | null, parentId: string = ''): void {
+  if (this.commentSending) {
+    return;
+  }
   if(this.usingLocalDetail && !this.isLoading) {
   showImmersiveToast({ message: '暂时无法发表评论，稍后重试', duration: 1600 });
   return;
@@ -573,8 +761,8 @@ if (!this.apiService.isLoggedIn()) {
   return;
 }
 this.replyTarget = replyTarget;
+this.replyParentId = parentId || replyTarget?._id || '';
 this.commentInput = '';
-this.showCommentSheet = true;
 this.detailSheetKind = 'comment';
 this.showDetailSheet = true;
   }
@@ -590,45 +778,34 @@ if (this.commentSending) {
   return;
 }
 this.commentSending = true;
+const replyTarget = this.replyTarget;
+const comic = this.comicId;
+const account = this.cacheManager?.getEmail() ?? '';
 try {
-  if (this.replyTarget) {
-    await this.apiService.replyToComment(this.replyTarget._id, content);
+  if (replyTarget !== null) {
+    const parentId = this.replyParentId;
+    const replyName = replyTarget._user?.name ?? '';
+    const replyContent = replyTarget._id === parentId || replyName.length === 0 ? content : '@' + replyName + ' ' + content;
+    await this.apiService.replyToComment(parentId, replyContent);
+    if (comic !== this.comicId || account !== (this.cacheManager?.getEmail() ?? '')) {
+      return;
+    }
     showImmersiveToast({ message: '回复成功', duration: 1600 });
-    // 若该评论已展开子回复，刷新
-    let parentId = this.replyTarget._id;
-    if (this.expandedReplies.indexOf(parentId) >= 0) {
-      let newMap: Record<string, BikaComment[]> = {};
-      let keys = Object.keys(this.repliesMap);
-      for (let k of keys) {
-        if (k !== parentId) {
-          newMap[k] = this.repliesMap[k];
-        }
-      }
-      let children = await this.apiService.getCommentChildren(parentId, 1);
-      newMap[parentId] = children;
-      this.repliesMap = newMap;
-      for (let i = 0; i < this.comments.length; i++) {
-        if (this.comments[i]._id === parentId) {
-          let updated: BikaComment = {
-            _id: this.comments[i]._id,
-            content: this.comments[i].content,
-            likesCount: this.comments[i].likesCount,
-            totalComments: (this.comments[i].totalComments ?? 0) + 1,
-            created_at: this.comments[i].created_at,
-            isLiked: this.comments[i].isLiked,
-            _user: this.comments[i]._user
-          };
-          this.comments[i] = updated;
-          break;
-        }
-      }
+    this.updateRootComment(parentId, (item: BikaComment): BikaComment => ({
+      _id: item._id, content: item.content, likesCount: item.likesCount, created_at: item.created_at,
+      totalComments: (item.totalComments ?? 0) + 1, isLiked: item.isLiked, _user: item._user, _comic: item._comic
+    }));
+    if (this.replyThreads[parentId] !== undefined) {
+      this.loadReplies(parentId, true);
     }
   } else {
-    await this.apiService.postComicComment(this.comicId, content);
+    await this.apiService.postComicComment(comic, content);
+    if (comic !== this.comicId || account !== (this.cacheManager?.getEmail() ?? '')) {
+      return;
+    }
     showImmersiveToast({ message: '评论成功', duration: 1600 });
     await this.loadComments();
   }
-  this.showCommentSheet = false;
   this.showDetailSheet = false;
 } catch (err) {
   showImmersiveToast({ message: (err as Error).message || '发送失败', duration: 2000 });
@@ -836,29 +1013,30 @@ try {
 }
   }
 
-  /** 分享漫画：ShareKit systemShare 系统分享面板 */
-  private async shareComic(): Promise < void> {
-  let author = this.comic !== null && this.comic.author.length > 0 ? this.comic.author : '佚名';
-  let text = '【Bika】《' + this.comicTitle + '》（ID：' + this.comicId + '）作者：' + author +
-  ' https://www.picacomic.com';
-  let record: systemShare.SharedRecord = {
-    utd: 'general.text',
-    content: text,
-    title: '分享漫画《' + this.comicTitle + '》',
-    label: 'TEXT',
-    description: '哔咔漫画分享'
-  };
-  try {
-    let sharedData = new systemShare.SharedData(record);
-    let controller = new systemShare.ShareController(sharedData);
-    await controller.show(getContext(this) as common.UIAbilityContext, {
-      previewMode: systemShare.SharePreviewMode.DEFAULT
-    });
-  } catch(err) {
-    console.warn('[ComicDetailPage] share panel failed: ' + JSON.stringify(err));
-    showImmersiveToast({ message: '无法拉起分享面板', duration: 1600 });
+  private async shareComic(): Promise<void> {
+    const author = this.comic?.author || '佚名';
+    const text = '【Bika】《' + this.comicTitle + '》（ID：' + this.comicId + '）作者：' + author +
+      ' https://www.picacomic.com';
+    await this.shareText('分享漫画《' + this.comicTitle + '》', text);
   }
-}
+
+  private async shareComment(comment: BikaComment): Promise<void> {
+    const page = 'https://manhuapica.com/comic/' + encodeURIComponent(this.comicId) + '/comments';
+    const author = comment._user?.name || '匿名';
+    await this.shareText('《' + this.comicTitle + '》的评论', author + '：' + comment.content + '\n' + page);
+  }
+
+  private async shareText(title: string, text: string): Promise<void> {
+    const record: systemShare.SharedRecord = { utd: 'general.text', content: text, title: title, label: 'TEXT' };
+    try {
+      const controller = new systemShare.ShareController(new systemShare.SharedData(record));
+      await controller.show(getContext(this) as common.UIAbilityContext, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT
+      });
+    } catch (_err) {
+      showImmersiveToast({ message: '无法拉起分享面板', duration: 1600 });
+    }
+  }
 
 /** 封面背景在详情自己的滚动容器里，与章节/评论完全隔离。 */
 @Builder
@@ -1005,6 +1183,20 @@ detailTab() {
                 .lineHeight(23)
                 .width('100%')
             }
+            if (this.comic.chineseTeam.length > 0) {
+              Button('汉化组 · ' + this.comic.chineseTeam, { type: ButtonType.Capsule })
+                .fontSize(13).height(34).fontColor(this.appearanceColors.primary)
+                .backgroundColor(this.appearanceColors.tint)
+                .onClick((): void => this.openMetadataSearch(this.comic?.chineseTeam ?? '', 'translator'))
+            }
+            if ((this.comic.creatorId ?? '').length > 0) {
+              Button(this.comic.creatorName ? '上传者 · ' + this.comic.creatorName : '查看上传者作品',
+                { type: ButtonType.Capsule })
+                .fontSize(13).height(34).fontColor(this.appearanceColors.primary)
+                .backgroundColor(this.appearanceColors.tint)
+                .onClick((): void => this.openMetadataSearch(this.comic?.creatorId ?? '', 'creator',
+                  this.comic?.creatorName ?? ''))
+            }
             if (this.comic.categories.length > 0) {
               Text('分类').fontSize(13).fontColor(COLOR_TEXT_SECONDARY)
               Flex({ wrap: FlexWrap.Wrap, direction: FlexDirection.Row }) {
@@ -1044,6 +1236,11 @@ detailTab() {
                     this.chapters = [];
                     this.recommendations = [];
                     this.comments = [];
+                    this.commentLikes = {};
+                    this.replyRoot = null;
+                    this.replyThreads = {};
+                    this.reportedComments = [];
+                    this.commentHasMore = false;
                     this.lastReadOrder = 0;
                     this.readChapterOrders = [];
                     this.updatedChapterOrders = [];
@@ -1249,7 +1446,7 @@ chapterTab() {
   }
     .width('100%')
     .height('100%')
-    .padding({ left: this.detailLeftInset + 16, right: this.detailRightInset + 16 })
+    .padding(this.detailListPadding())
     .contentStartOffset(this.topControlsHeight() + 8)
     .contentEndOffset(this.bottomControlsHeight() + 12)
     .scrollBar(BarState.Off)
@@ -1308,7 +1505,7 @@ commentTab() {
                 SymbolGlyph($r('sys.symbol.message'))
                   .fontSize(36)
                   .fontColor([COLOR_TEXT_DISABLED])
-                Text(this.commentsError || '暂无评论，来抢沙发')
+                Text(this.commentsError || '暂无评论')
                   .fontSize(14)
                   .fontColor(COLOR_TEXT_HINT)
               }
@@ -1318,16 +1515,22 @@ commentTab() {
             }
           }
         }
-        ForEach(this.sortedComments(), (comment: BikaComment, index: number) => {
+        ForEach(this.sortedComments(), (comment: BikaComment) => {
           ListItem() {
-            this.commentItem(comment)
-          }
-          if (index < this.sortedComments().length - 1) {
-            ListItem() {
-              Divider().height(1).color(COLOR_DIVIDER).margin({ left: 64 })
+            Column() {
+              this.commentItem(comment)
+              Divider().height(1).color(COLOR_DIVIDER)
             }
           }
         }, (comment: BikaComment) => comment._id)
+        if (!this.commentsLoading && this.comments.length > 0 && this.commentsError.length > 0) {
+          ListItem() {
+            Button('重试加载评论', { type: ButtonType.Capsule })
+              .height(36).fontSize(13).fontColor(this.appearanceColors.primary)
+              .backgroundColor(this.appearanceColors.tint)
+              .onClick((): void => { this.loadComments(this.commentsError !== '加载更多失败'); })
+          }
+        }
         // 上拉加载更多：只有真正在加载时才显示指示器（加载完成/失败都会隐藏）
         if (this.commentsLoading && this.comments.length > 0) {
           ListItem() {
@@ -1356,8 +1559,7 @@ commentTab() {
         .backgroundColor(Color.Transparent)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .onReachEnd(() => {
-          if (this.commentHasMore && !this.commentsLoading) {
-            this.commentPage++;
+          if (this.commentHasMore && !this.commentsLoading && this.commentsError.length === 0) {
             this.loadComments(false);
           }
         })
@@ -1374,13 +1576,15 @@ commentTab() {
   }
     .width('100%')
     .height('100%')
-    .padding({ left: this.detailLeftInset + 16, right: this.detailRightInset + 16 })
+    .padding(this.detailListPadding())
 }
 
 /** 排序胶囊与标题控件同为 HDS 模糊层上方的前景，文字保持清晰。 */
 @Builder
 commentSortControls() {
   Row({ space: 8 }) {
+    Text('评论').fontSize(13).fontColor(COLOR_TEXT_SECONDARY)
+    Blank()
     ChannelControlCapsule({
       label: '最新', selected: this.commentSort === 'dd',
       onActivate: (): void => { this.commentSort = 'dd'; }
@@ -1395,151 +1599,218 @@ commentSortControls() {
     })
   }
     .width('100%').height(44)
-    .padding({ left: this.detailLeftInset + 16, right: this.detailRightInset + 16 })
+    .padding(this.detailListPadding())
     .position({ x: 0, y: this.topControlsHeight() + 8 })
     .zIndex(2)
     .transition(TransitionEffect.OPACITY)
     .animation({ duration: this.animationsOn ? 180 : 0, curve: Curve.EaseOut })
 }
 
-/** 单条评论（含子回复展开） */
 @Builder
-commentItem(comment: BikaComment) {
-  Column({ space: 6 }) {
-    Row() {
+commentItem(comment: BikaComment, parentId: string = '', showThreadLink: boolean = true) {
+  Column({ space: 4 }) {
+    Row({ space: 10 }) {
       if (comment._user && comment._user.avatar && comment._user.avatar.path) {
         NetImage({
-          src: buildImageUrl(comment._user.avatar),
-          fit: ImageFit.Cover,
-          radius: 18,
-          fillParent: true
+          src: buildImageUrl(comment._user.avatar), fit: ImageFit.Cover, radius: 18, fillParent: true
         })
-          .width(36)
-          .height(36)
+          .width(36).height(36)
       } else {
-        Image($r('app.media.ic_default_avatar'))
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .objectFit(ImageFit.Cover)
+        Image($r('app.media.ic_default_avatar')).width(36).height(36).borderRadius(18).objectFit(ImageFit.Cover)
       }
 
-      Column({ space: 4 }) {
-        Row() {
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
           Text(comment._user?.name ?? '匿名')
-            .fontSize(13)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(COLOR_TEXT_TITLE)
+            .fontSize(14).fontWeight(FontWeight.Bold).fontColor(COLOR_TEXT_TITLE)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
           if (comment._user?.level) {
-            Text('LV.' + comment._user.level)
-              .fontSize(10)
-              .fontColor(this.appearanceColors.primary)
-              .margin({ left: 6 })
+            Text('LV.' + comment._user.level).fontSize(11).fontColor(this.appearanceColors.primary)
           }
         }
-        Text(comment.content)
-          .fontSize(14)
-          .fontColor(COLOR_TEXT_TITLE)
-        Row({ space: 14 }) {
-          Text(comment.created_at ? comment.created_at.substring(0, 10) : '')
-            .fontSize(11)
-            .fontColor(COLOR_TEXT_HINT)
-          Text('回复')
-            .fontSize(11)
-            .fontColor(COLOR_TEXT_SECONDARY)
-            .onClick(() => this.openCommentSheet(comment))
-          if ((comment.totalComments ?? 0) > 0) {
-            Text('展开回复 (' + comment.totalComments + ')')
-              .fontSize(11)
-              .fontColor(this.appearanceColors.primary)
-              .onClick(() => this.toggleReplies(comment._id))
-          }
-          Blank()
-          Row({ space: 3 }) {
-            SymbolGlyph($r(comment.isLiked ? 'sys.symbol.heart_fill' : 'sys.symbol.heart'))
-              .fontSize(14)
-              .fontColor([comment.isLiked ? this.appearanceColors.primary : COLOR_TEXT_HINT])
-            Text('' + (comment.likesCount ?? 0))
-              .fontSize(11)
-              .fontColor(comment.isLiked ? this.appearanceColors.primary : COLOR_TEXT_HINT)
-          }
-            .onClick(() => this.onToggleCommentLike(comment._id, false))
-        }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
+        Text(comment.created_at ? comment.created_at.substring(0, 10) : '')
+          .fontSize(12).fontColor(COLOR_TEXT_SECONDARY)
       }
-        .alignItems(HorizontalAlign.Start)
-        .margin({ left: 12 })
-        .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      this.commentMoreButton(comment)
     }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
-
-    // 子回复区
-    if (this.expandedReplies.indexOf(comment._id) >= 0) {
-      if (this.repliesLoadingId === comment._id) {
-        Row() {
-          LoadingProgress()
-            .width(18)
-            .height(18)
-            .color(this.appearanceColors.primary)
-          Text('加载回复中…')
-            .fontSize(12)
-            .fontColor(COLOR_TEXT_HINT)
-            .margin({ left: 8 })
-        }
-          .width('100%')
-          .padding({ left: 48, top: 6, bottom: 6 })
-      } else {
-        this.repliesBlock(this.repliesMap[comment._id])
-      }
-    }
-  }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+
+    Text(comment.content)
+      .width('100%')
+      .fontSize(14).fontColor(COLOR_TEXT_TITLE)
+      .padding({ left: 46 })
+
+    Row({ space: 8 }) {
+      Button('回复', { type: ButtonType.Capsule })
+        .height(36).padding({ left: 2, right: 2 })
+        .fontSize(13).fontColor(COLOR_TEXT_SECONDARY).backgroundColor(Color.Transparent)
+        .onClick((): void => this.openCommentSheet(comment, parentId))
+      if (showThreadLink && (comment.totalComments ?? 0) > 0) {
+        Button('' + comment.totalComments + ' 条回复', { type: ButtonType.Capsule })
+          .height(36).padding({ left: 4, right: 4 })
+          .fontSize(13).fontColor(this.appearanceColors.primary).backgroundColor(Color.Transparent)
+          .onClick((): void => this.openReplyThread(comment))
+      }
+      Blank()
+      this.commentLikeAction(comment._id)
+    }
+    .width('100%').padding({ left: 42 })
+  }
+  .width('100%').padding({ top: 12, bottom: 4 })
 }
 
-/** 子回复列表块 */
 @Builder
-repliesBlock(replies: BikaComment[] | undefined) {
-  Column({ space: 0 }) {
-    if (replies && replies.length > 0) {
-      ForEach(replies, (reply: BikaComment) => {
-        Row() {
-          Text(reply._user?.name ?? '匿名')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.appearanceColors.primary)
-          Text('：' + reply.content)
-            .fontSize(12)
-            .fontColor(COLOR_TEXT_TITLE)
-            .layoutWeight(1)
-          Row({ space: 3 }) {
-            SymbolGlyph($r(reply.isLiked ? 'sys.symbol.heart_fill' : 'sys.symbol.heart'))
-              .fontSize(12)
-              .fontColor([reply.isLiked ? this.appearanceColors.primary : COLOR_TEXT_HINT])
-            Text('' + (reply.likesCount ?? 0))
-              .fontSize(10)
-              .fontColor(reply.isLiked ? this.appearanceColors.primary : COLOR_TEXT_HINT)
-          }
-            .onClick(() => this.onToggleCommentLike(reply._id, true))
-        }
-          .width('100%')
-          .alignItems(VerticalAlign.Top)
-          .padding({ top: 6, bottom: 6 })
-      }, (reply: BikaComment) => reply._id)
-    } else {
-      Text('暂无回复')
+commentLikeAction(commentId: string) {
+  Button({ type: ButtonType.Capsule }) {
+    Row({ space: 4 }) {
+      SymbolGlyph(this.commentLikes[commentId]?.liked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+        .fontSize(16)
+        .fontColor([this.commentLikes[commentId]?.liked ? this.appearanceColors.primary : COLOR_TEXT_SECONDARY])
+        .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP),
+          this.animationsOn ? this.commentLikes[commentId]?.pulse ?? -1 : -1)
+      Text('' + (this.commentLikes[commentId]?.count ?? 0))
         .fontSize(12)
-        .fontColor(COLOR_TEXT_HINT)
-        .width('100%')
-        .padding({ top: 6, bottom: 6 })
+        .fontColor(this.commentLikes[commentId]?.liked ? this.appearanceColors.primary : COLOR_TEXT_SECONDARY)
     }
   }
-    .width('100%')
-    .padding({ left: 48, right: 4, top: 2, bottom: 4 })
-    .backgroundColor(this.appearanceColors.tint)
-    .borderRadius(12)
+  .height(40).constraintSize({ minWidth: 44 }).padding({ left: 4, right: 4 })
+  .backgroundColor(Color.Transparent)
+  .accessibilityText((this.commentLikes[commentId]?.liked ? '取消点赞，' : '点赞，') +
+    (this.commentLikes[commentId]?.count ?? 0) + ' 个赞')
+  .accessibilitySelected(this.commentLikes[commentId]?.liked ?? false)
+  .onClick((): void => { this.onToggleCommentLike(commentId); })
+}
+
+private showReplyThreadStatus(thread: CommentReplyThread | undefined): boolean {
+  return thread === undefined || thread.loading || thread.retryPage > 0 ||
+    thread.page < thread.pages || thread.comments.length === 0;
+}
+
+@Builder
+replyThreadStatus(commentId: string, thread: CommentReplyThread | undefined) {
+  Row() {
+    if (thread === undefined || thread.loading) {
+      LoadingProgress().width(24).height(24).color(this.appearanceColors.primary)
+        .accessibilityText('加载回复中')
+    } else if (thread.retryPage > 0 || thread.page < thread.pages) {
+      GlassActionButton({
+        label: thread.retryPage > 0 ? '加载失败，重试' : '更多回复',
+        buttonWidth: 128, buttonHeight: 38,
+        onActivate: (): void => { this.loadReplies(commentId); }
+      })
+    } else if (thread.comments.length === 0) {
+      Text('暂无回复').fontSize(13).fontColor(COLOR_TEXT_SECONDARY)
+    }
+  }
+  .width('100%').justifyContent(FlexAlign.Center).padding({ top: 14, bottom: 14 })
+}
+
+@Builder
+replyThreadContent(comment: BikaComment) {
+  List({ scroller: this.replyScroller }) {
+    ListItem() {
+      Column() {
+        this.commentItem(comment, '', false)
+      }
+      .width('100%').padding({ left: 12, right: 12 })
+      .backgroundColor(COLOR_CARD).borderRadius(18).border({ width: 1, color: COLOR_DIVIDER })
+    }
+    ListItem() {
+      Row({ space: 12 }) {
+        Text('全部回复').fontSize(15).fontWeight(FontWeight.Medium).fontColor(COLOR_TEXT_TITLE).layoutWeight(1)
+        if (comment.totalComments !== undefined) {
+          Text(comment.totalComments + ' 条').fontSize(13).fontColor(COLOR_TEXT_SECONDARY)
+        }
+      }
+      .width('100%').padding({ top: 18, bottom: 4 })
+    }
+    ForEach(this.replyThreads[comment._id]?.comments ?? [], (reply: BikaComment): void => {
+      ListItem() {
+        Column() {
+          this.commentItem(reply, comment._id, false)
+          Divider().height(1).color(COLOR_DIVIDER)
+        }
+      }
+    }, (reply: BikaComment): string => reply._id)
+    if (this.showReplyThreadStatus(this.replyThreads[comment._id])) {
+      ListItem() {
+        this.replyThreadStatus(comment._id, this.replyThreads[comment._id])
+      }
+    }
+  }
+  .width('100%').height('100%')
+  .padding(this.detailListPadding())
+  .contentStartOffset(this.detailTopInset + 68)
+  .contentEndOffset(this.bottomControlsHeight() + 12)
+  .scrollBar(BarState.Off)
+  .clip(false)
+  .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+  .onReachEnd((): void => {
+    const thread = this.replyThreads[comment._id];
+    if (thread !== undefined && !thread.loading && thread.retryPage === 0 && thread.page < thread.pages) {
+      this.loadReplies(comment._id);
+    }
+  })
+}
+
+@Builder
+replyHeaderSlot() {
+  Row().width('100%').height(64)
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityLevel('no-hide-descendants')
+}
+
+@Builder
+detailDestination(name: string) {
+  if (name === COMMENT_REPLIES_DESTINATION) {
+    HdsNavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        if (this.replyRoot !== null) {
+          this.replyThreadContent(this.currentReplyRoot(this.replyRoot))
+          Column() {
+            Row() {
+              GlassActionButton({
+                label: '回复 ' + (this.replyRoot._user?.name ?? '匿名'), buttonHeight: 50, emphasized: true,
+                onActivate: (): void => {
+                  if (this.replyRoot !== null) {
+                    this.openCommentSheet(this.currentReplyRoot(this.replyRoot));
+                  }
+                }
+              })
+            }
+            .width('100%').constraintSize({ maxWidth: 480 })
+            .padding({
+              left: this.detailLeftInset + 16, right: this.detailRightInset + 16,
+              bottom: this.detailBottomInset + 12
+            })
+          }
+          .width('100%')
+          .position({ left: 0, bottom: 0 })
+        }
+        Row() {
+          GlassNavigationHeader({
+            title: '评论回复', subtitle: this.comicTitle, onBack: (): void => this.closeReplyThread()
+          })
+        }
+        .width('100%').padding({ left: this.detailLeftInset, right: this.detailRightInset })
+        .position({ x: 0, y: this.detailTopInset })
+        .zIndex(1)
+      }
+      .width('100%').height('100%')
+    }
+    .backgroundColor(COLOR_BG)
+    .hideTitleBar(false)
+    .hideBackButton(true)
+    .titleBar(navigationBlurTitleBar((): void => { this.replyHeaderSlot(); }))
+    .bindToScrollable([this.replyScroller])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .onBackPressed((): boolean => {
+      this.closeReplyThread();
+      return true;
+    })
+  }
 }
 
 @Builder
@@ -1813,7 +2084,7 @@ detailBlurHeaderSlot() {
 }
 
 build() {
-  Navigation() {
+  Navigation(this.detailNavigationStack) {
     Stack({ alignContent: Alignment.Top }) {
       HdsNavigation() {
         Tabs({ barPosition: BarPosition.End }) {
@@ -1850,6 +2121,7 @@ build() {
       .width('100%').height('100%')
   }
     .mode(NavigationMode.Stack)
+    .navDestination(this.detailDestination)
     .hideTitleBar(true)
     .hideBackButton(true)
     .hideToolBar(true)
@@ -1898,7 +2170,7 @@ detailUnifiedSheet() {
 commentSheet() {
   Column({ space: 10 }) {
     // 输入区收到约 4 行高（原 120 偏高，空态时整块留白显得头重脚轻）
-    TextArea({ placeholder: '说点什么吧…', text: this.commentInput })
+    TextArea({ placeholder: '说说你的想法…', text: this.commentInput })
       .height(96)
       .width('100%')
       .fontSize(15)
@@ -1911,20 +2183,18 @@ commentSheet() {
       .onChange((value: string) => {
         this.commentInput = value;
       })
-    Row() {
-      // 发送改为右下角紧凑胶囊（原先通栏 100% 宽 + 40 高，只承载两个控件时比例过重）
-      Button(this.commentSending ? '发送中…' : '发送')
-        .fontSize(15)
-        .fontColor(this.commentSending ? COLOR_WHITE : this.appearanceColors.onPrimary)
-        .backgroundColor(this.commentSending ? COLOR_TEXT_DISABLED : this.appearanceColors.primary)
-        .borderRadius(19)
-        .width(96)
-        .height(38)
-        .onClick(() => this.sendComment())
+    Row({ space: 10 }) {
+      GlassActionButton({
+        label: '取消', buttonWidth: 84, actionEnabled: !this.commentSending,
+        onActivate: (): void => { this.showDetailSheet = false; }
+      })
+      GlassActionButton({
+        label: this.commentSending ? '发送中…' : '发送', emphasized: true,
+        actionEnabled: !this.commentSending && this.commentInput.trim().length > 0,
+        onActivate: (): void => { this.sendComment(); }
+      }).layoutWeight(1)
     }
-      .width('100%')
-      .justifyContent(FlexAlign.End)
-      .padding({ bottom: 4 })
+    .width('100%').padding({ bottom: 8 })
   }
     .width('100%')
     .padding({ left: 16, right: 16, top: 4 })

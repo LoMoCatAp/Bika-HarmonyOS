@@ -3,7 +3,7 @@ import { router, promptAction } from '@kit.ArkUI';
 import { showImmersiveToast, showImmersiveDialog } from '../../common/ImmersiveToast';
 import { NetImage } from '../../components/NetImage';
 import { DownloadManager, DownloadTask } from '../../common/DownloadManager';
-import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_HINT, COLOR_TEXT_DISABLED, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_INPUT_BG, COLOR_DIVIDER } from '../../common/Constants';
+import { COLOR_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_HINT, COLOR_TEXT_DISABLED, COLOR_TEXT_TITLE, COLOR_CARD, COLOR_INPUT_BG, COLOR_DIVIDER, PROFILE_LIST_MAX_WIDTH, PROFILE_LIBRARY_SIDE_INSET } from '../../common/Constants';
 
 interface DownloadGroup {
   comicId: string;
@@ -415,8 +415,8 @@ export struct DownloadListView {
         }, (g: DownloadGroup) => g.comicId)
     }
     }
-    .width('100%').height('100%')
-    .padding({ left: 16, right: 16 })
+    .width('100%').height('100%').constraintSize({ maxWidth: PROFILE_LIST_MAX_WIDTH })
+    .padding({ left: PROFILE_LIBRARY_SIDE_INSET, right: PROFILE_LIBRARY_SIDE_INSET })
     .contentStartOffset(this.topSafeHeight + 56 + 12)
     .contentEndOffset(this.bottomSafeHeight + 24)
     .scrollBar(BarState.Off)

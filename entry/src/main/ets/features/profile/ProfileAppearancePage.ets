@@ -7,7 +7,7 @@ import { ACCENT_COLORS_KEY, ACCENT_ID_KEY, ACCENT_PRESETS, ACCENT_SETTINGS_KEY, 
   normalizeAccentHex, syncAccentColors } from '../../common/AppearanceAccent';
 import { CacheManager } from '../../common/CacheManager';
 import { compatibleSheetOptions } from '../../common/CompatibleMaterial';
-import { COLOR_BG, COLOR_CARD, COLOR_DIVIDER, COLOR_INPUT_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE } from '../../common/Constants';
+import { COLOR_BG, COLOR_CARD, COLOR_DIVIDER, COLOR_INPUT_BG, COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE, PROFILE_LIST_MAX_WIDTH } from '../../common/Constants';
 import { DESKTOP_ICONS, DesktopIcon, DesktopIconOption, canSwitchDesktopIcon, desktopIcon, readDesktopIcon,
   switchDesktopIcon } from '../../common/DesktopIcons';
 import { navigationBlurTitleBar } from '../../common/NavigationBlur';
@@ -598,7 +598,7 @@ export struct ProfileAppearancePage {
           this.materialCard()
           this.iconEntry()
         }
-        .width('100%')
+        .width('100%').constraintSize({ maxWidth: PROFILE_LIST_MAX_WIDTH })
         .padding({
           left: 16,
           right: 16,

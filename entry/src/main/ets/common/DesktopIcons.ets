@@ -1,5 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { deviceInfo, BusinessError } from '@kit.BasicServicesKit';
+import { CacheManager } from './CacheManager';
 
 export interface DesktopIcon {
   id: string;
@@ -48,6 +49,7 @@ export const DESKTOP_ICONS: DesktopIconOption[] = [
   }
 ];
 
+const DESKTOP_ICON_SETTING: string = 'desktop_icon_id';
 let iconChange: Promise<void> | undefined;
 
 export function canSwitchDesktopIcon(): boolean {
@@ -68,6 +70,27 @@ export function desktopIcon(id: string): DesktopIcon {
   return DESKTOP_ICONS[0];
 }
 
+/** 首帧同步读取上次确认的桌面图标。 */
+export function cachedDesktopIconId(): string {
+  if (!canSwitchDesktopIcon()) {
+    return '';
+  }
+  const saved = CacheManager.getInstanceIfReady()?.getSetting(DESKTOP_ICON_SETTING, '') ?? '';
+  return desktopIcon(saved).id;
+}
+
+function rememberDesktopIcon(id: string): void {
+  const cache = CacheManager.getInstanceIfReady();
+  const knownId = desktopIcon(id).id;
+  try {
+    if (cache !== null && cache.getSetting(DESKTOP_ICON_SETTING, '') !== knownId) {
+      cache.saveSetting(DESKTOP_ICON_SETTING, knownId);
+    }
+  } catch (_err) {
+    // 下次启动仍可通过系统接口读取实际图标。
+  }
+}
+
 export async function readDesktopIcon(): Promise<string> {
   if (!canSwitchDesktopIcon()) {
     return '';
@@ -76,7 +99,9 @@ export async function readDesktopIcon(): Promise<string> {
     await iconChange.catch((): void => {});
   }
   const icons = await bundleManager.getAlternateIcons();
-  return icons.find((item: bundleManager.AlternateIconInfo): boolean => item.enabled)?.iconName ?? '';
+  const id = icons.find((item: bundleManager.AlternateIconInfo): boolean => item.enabled)?.iconName ?? '';
+  rememberDesktopIcon(id);
+  return id;
 }
 
 export async function switchDesktopIcon(id: string): Promise<void> {
@@ -88,7 +113,7 @@ export async function switchDesktopIcon(id: string): Promise<void> {
     if (id !== '' || error.code !== 17700309) {
       throw new Error(error.code + ': ' + error.message);
     }
-  });
+  }).then((): void => { rememberDesktopIcon(id); });
   iconChange = change;
   try {
     await change;

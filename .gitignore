@@ -19,7 +19,7 @@
 /lomocat-profile-README.md
 /Bika.png
 /TASK-titlebar-immersive.md
-# 卡片/深链等阶段性验证截图与交接文档（本地保留，不入库）
+# 卡片/深链等阶段性验证截图与交接文档
 /WIDGET-PATCH-B.md
 /WIDGET-PATCH-C.md
 /widget-verify/
@@ -30,7 +30,7 @@
 /**/*.log
 /hilog-stream.txt
 /regress-verify/
-# 交接文档与阶段性验证产物（本地保留，不入库）
+# 交接文档与阶段性验证产物
 /UI-IMMERSIVE-SPEC.md
 /verify-evidence/
 /widget-cover-evidence.jpeg
@@ -41,3 +41,5 @@
 /artifacts/
 /TASK-app-continuation.md
 docs/screenshots/.original/
+docs/csdn-article.md
+docs/screenshots/05-hud.jpg

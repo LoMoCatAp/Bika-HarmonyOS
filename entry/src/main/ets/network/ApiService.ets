@@ -59,6 +59,15 @@ export interface ComicsPageResult {
   pages: number;
 }
 
+interface SearchCategoryDocument {
+  title?: string;
+}
+
+export interface UserActivityPage<T> {
+  items: T[];
+  pages: number;
+}
+
 /** 评论分页结果 */
 export interface CommentPageResult {
   docs: BikaComment[];
@@ -487,12 +496,20 @@ export class ApiService {
 
   /**
    * 获取分类列表
-   * GET categories → data.categories: string[]
+   * GET categories → data.categories
    */
   async getCategories(): Promise<string[]> {
-    let data = await this.request<Record<string, Object>>('categories', 'GET', null, true);
-    let categories = data['categories'] as string[];
-    return categories || [];
+    const data = await this.request<Record<string, Object>>('categories', 'GET', null, true);
+    const categories = data?.['categories'];
+    if (!Array.isArray(categories)) {
+      return [];
+    }
+    const names = (categories as (SearchCategoryDocument | string)[])
+      .map((category: SearchCategoryDocument | string): string => {
+        const name = typeof category === 'string' ? category : category?.title;
+        return typeof name === 'string' ? name.trim() : '';
+      });
+    return Array.from(new Set<string>(names.filter((name: string): boolean => name.length > 0)));
   }
 
   // ═══════════════ 服务端结构兜底 ═══════════════
@@ -555,16 +572,14 @@ export class ApiService {
    * GET comics/{id}/comments?page= → data.comments{docs,pages}
    */
   async getComicComments(comicId: string, page: number): Promise<CommentPageResult> {
-    let data = await this.request<Record<string, Object>>(
+    const data = await this.request<Record<string, Object>>(
       'comics/' + comicId + '/comments?page=' + page, 'GET', null, true);
-    let comments = data['comments'] as Record<string, Object>;
-    if (comments && comments['docs']) {
-      return {
-        docs: comments['docs'] as BikaComment[],
-        pages: comments['pages'] as number ?? 1
-      };
-    }
-    return { docs: [], pages: 1 };
+    return ApiService.pickCommentPage(data);
+  }
+
+  private static pickCommentPage(data: Record<string, Object>): CommentPageResult {
+    const result = ApiService.pickUserActivity<BikaComment>(data, 'comments');
+    return { docs: result.items, pages: Math.max(1, result.pages) };
   }
 
   /**
@@ -607,6 +622,12 @@ export class ApiService {
       'users/profile', 'PUT', JSON.stringify({ slogan: slogan }), true);
   }
 
+  /** 更新头像，提交裁切后的 JPEG Data URL。 */
+  async updateAvatar(avatar: string): Promise<void> {
+    await this.request<Record<string, Object>>(
+      'users/avatar', 'PUT', JSON.stringify({ avatar: avatar }), true);
+  }
+
   /**
    * 签到（BIKA punchIn）
    * POST users/punch-in
@@ -634,8 +655,8 @@ export class ApiService {
    * 高级搜索（BIKA advancedSearch）
    * POST comics/advanced-search?page=，body: {"keyword","sort","categories":[]}
    */
-  async advancedSearch(keyword: string, sort: string, page: number): Promise<ComicsPageResult> {
-    let body = JSON.stringify({ keyword: keyword, sort: sort, categories: [] });
+  async advancedSearch(keyword: string, sort: string, page: number, categories: string[] = []): Promise<ComicsPageResult> {
+    let body = JSON.stringify({ keyword: keyword, sort: sort, categories: categories });
     let data = await this.request<Record<string, Object>>(
       'comics/advanced-search?page=' + page, 'POST', body, true);
     return ApiService.pickPage(data);
@@ -654,8 +675,9 @@ export class ApiService {
     if (kind === 'category') {
       return this.getComics(value, sort, page);
     }
+    const filter = kind === 'translator' ? 'ct' : kind === 'creator' ? 'ca' : 't';
     const data = await this.request<Record<string, Object>>(
-      'comics?page=' + page + '&s=' + encodeURIComponent(sort) + '&t=' + encodeURIComponent(value),
+      'comics?page=' + page + '&s=' + encodeURIComponent(sort) + '&' + filter + '=' + encodeURIComponent(value),
       'GET', null, true);
     return ApiService.pickPage(data);
   }
@@ -672,53 +694,51 @@ export class ApiService {
 
   /**
    * 通知列表（BIKA getNotifications）
-   * GET users/notifications?page= → data.notifications.docs[]
+   * GET users/notifications?page= → data.notifications
    */
-  async getNotifications(page: number): Promise<BikaNotification[]> {
-    let data = await this.request<Record<string, Object>>(
+  async getNotifications(page: number): Promise<UserActivityPage<BikaNotification>> {
+    const data = await this.request<Record<string, Object>>(
       'users/notifications?page=' + page, 'GET', null, true);
-    let notif = data['notifications'] as Record<string, Object>;
-    if (notif && notif['docs']) {
-      return notif['docs'] as BikaNotification[];
-    }
-    return [];
+    return ApiService.pickUserActivity<BikaNotification>(data, 'notifications');
   }
 
   /**
    * 我的评论
-   * GET users/my-comments?page= → data.comments.docs[]
+   * GET users/my-comments?page= → data.comments
    */
-  async getMyComments(page: number): Promise<BikaComment[]> {
-    let data = await this.request<Record<string, Object>>(
+  async getMyComments(page: number): Promise<UserActivityPage<BikaComment>> {
+    const data = await this.request<Record<string, Object>>(
       'users/my-comments?page=' + page, 'GET', null, true);
-    let comments = data['comments'] as Record<string, Object>;
-    if (comments && comments['docs']) {
-      return comments['docs'] as BikaComment[];
-    }
-    return [];
+    return ApiService.pickUserActivity<BikaComment>(data, 'comments');
+  }
+
+  private static pickUserActivity<T>(data: Record<string, Object>, field: string): UserActivityPage<T> {
+    const result = data?.[field] as BikaPaged<T> | undefined;
+    const docs = result?.docs;
+    return { items: docs !== undefined && Array.isArray(docs) ? docs : [], pages: toNum(result?.pages) };
   }
 
   /**
    * 评论点赞 / 取消点赞
    * POST comments/{id}/like
    */
-  async toggleCommentLike(commentId: string): Promise<void> {
-    await this.request<Record<string, Object>>(
-      'comments/' + commentId + '/like', 'POST', JSON.stringify({}), true);
+  async toggleCommentLike(commentId: string): Promise<boolean | undefined> {
+    const data = await this.request<Record<string, Object>>(
+      'comments/' + encodeURIComponent(commentId) + '/like', 'POST', JSON.stringify({}), true);
+    const action = data?.['action'];
+    return action === 'like' ? true : action === 'unlike' ? false : undefined;
   }
 
-  /**
-   * 评论的子回复列表
-   * GET comments/{id}/childrens?page= → data.comments.docs[]
-   */
-  async getCommentChildren(commentId: string, page: number): Promise<BikaComment[]> {
-    let data = await this.request<Record<string, Object>>(
-      'comments/' + commentId + '/childrens?page=' + page, 'GET', null, true);
-    let comments = data['comments'] as Record<string, Object>;
-    if (comments && comments['docs']) {
-      return comments['docs'] as BikaComment[];
-    }
-    return [];
+  async reportComment(commentId: string): Promise<void> {
+    await this.request<Record<string, Object>>(
+      'comments/' + encodeURIComponent(commentId) + '/report', 'POST', null, true);
+  }
+
+  /** 返回子回复与分页信息。 */
+  async getCommentChildren(commentId: string, page: number): Promise<CommentPageResult> {
+    const data = await this.request<Record<string, Object>>(
+      'comments/' + encodeURIComponent(commentId) + '/childrens?page=' + page, 'GET', null, true);
+    return ApiService.pickCommentPage(data);
   }
 
   /**

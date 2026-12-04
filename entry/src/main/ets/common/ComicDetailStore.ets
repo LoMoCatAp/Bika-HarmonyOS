@@ -63,9 +63,18 @@ export class ComicDetailStore {
       if (!saved || saved.version !== 1 || saved.comicId !== comicId || !Array.isArray(saved.chapters)) {
         return null;
       }
-      if (saved.detail !== null && (!saved.detail || saved.detail.id !== comicId
-        || typeof saved.detail.title !== 'string' || saved.detail.title.length === 0)) {
-        return null;
+      const detail = saved.detail;
+      if (detail !== null) {
+        if (!detail || detail.id !== comicId || typeof detail.title !== 'string' || detail.title.length === 0) {
+          return null;
+        }
+        // JSON 不会应用视图模型的默认值，旧版快照可能缺少这些字段。
+        detail.creatorId = typeof detail.creatorId === 'string' ? detail.creatorId : '';
+        detail.creatorName = typeof detail.creatorName === 'string' ? detail.creatorName : '';
+        detail.chineseTeam = typeof detail.chineseTeam === 'string' ? detail.chineseTeam : '';
+        detail.description = typeof detail.description === 'string' ? detail.description : '';
+        detail.categories = Array.isArray(detail.categories) ? detail.categories : [];
+        detail.tags = Array.isArray(detail.tags) ? detail.tags : [];
       }
       saved.chapters = ComicDetailStore.normalizeChapters(saved.chapters);
       saved.chaptersComplete = saved.chaptersComplete === true;

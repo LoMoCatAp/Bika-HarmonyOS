@@ -20,6 +20,8 @@ export class DetailBarBackground extends CommonModifier {
 export struct DetailGlassCapsule {
   @Prop capsuleWidth: Length = '100%';
   @Prop capsuleHeight: number = 44;
+  @Prop fallbackColor: ResourceColor = COLOR_CARD;
+  @Prop readerMaterial: boolean = false;
   // 父页面通过箭头闭包传入 Builder，保留父页面 this 和状态依赖。
   @BuilderParam content: () => void;
   @StorageProp('bika_material_level') materialLevel: string = 'EXQUISITE';
@@ -37,7 +39,7 @@ export struct DetailGlassCapsule {
       Row()
         .width('100%').height(this.capsuleHeight)
         .borderRadius(this.capsuleHeight / 2)
-        .attributeModifier(new GlassCapsuleMaterial(COLOR_CARD, false, this.materialStyle))
+        .attributeModifier(new GlassCapsuleMaterial(this.fallbackColor, this.readerMaterial, this.materialStyle))
         .hitTestBehavior(HitTestMode.None)
         .accessibilityLevel('no-hide-descendants')
       Row()
