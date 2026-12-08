@@ -49,19 +49,21 @@ I built this project to learn ArkTS and ArkUI. If you find it helpful, consider 
 
 ## Release notes
 
-**v1.5.3 · Appearance and App Icons**
+**v1.5.4 · Advanced Search and Auto-Reading**
 
-- Added an Appearance page with preset and custom accent colors.
-- Added more app icons. Tap to apply and long-press to switch variants.
-- Added five panel thickness levels for immersive materials.
-- Fixed volume keys sometimes turning pages after leaving the reader. Clearing the image cache keeps chapter update badges.
-- Fixed custom DNS routes failing to take effect after restart and fallback addresses missing from the direct connection list.
+- Added advanced search with multiple categories, translation-group search, and saved searches. View an uploader's comics from comic details or the Knight rankings.
+- Added a dedicated comment replies page with pagination, sharing, and reporting. Likes update immediately.
+- Added auto-reading at three speeds and page previews while dragging the reader progress slider.
+- Added avatar editing and pagination for My Comments and Notifications.
+- The launch icon now follows the selected app icon, and bottom navigation icons have spring press feedback.
+- Refined the Knight rankings and single-column subpage layouts, and fixed stale results overriding the current ranking when switching quickly.
+- Fixed a crash when opening comic details from older cached data.
 
 This release targets **API 26**. Glass effects on toasts and system dialogs require **HarmonyOS 7.0.0 or later**.
 
 Sign the HAP before installing it. To keep your login and local data when upgrading, use the same signing certificate as your current installation. 
 
-[Download HAP](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/download/v1.5.3/Bika-HarmonyOS-1.5.3.hap) · [GitHub release](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/tag/v1.5.3)
+[Download HAP](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/download/v1.5.4/Bika-HarmonyOS-1.5.4.hap) · [GitHub release](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/tag/v1.5.4)
 
 In the app, open Settings → About → Changelog to see the version history.
 
@@ -71,7 +73,8 @@ In the app, open Settings → About → Changelog to see the version history.
 
 - Sign in with a username and password. System Asset Store Kit encrypts credentials and supports migration from older versions and automatic sign-in.
 - Register with a username, nickname, password, and three security questions. The sign-in form fills in your username after registration.
-- Edit your profile signature, change your password, or sign out. A password change requires signing in again.
+- Edit your avatar and profile signature, change your password, or sign out. A password change requires signing in again.
+- Browse My Comments and Notifications with pagination.
 - Check in daily. The app remembers whether you have already checked in.
 
 ### Home and channels
@@ -81,7 +84,7 @@ In the app, open Settings → About → Changelog to see the version history.
 - Sort channel lists by newest, oldest, most likes, or most views.
 - Filter by theme, excluded theme, completion status, chapter count, or page count.
 - Sorting and filtering depend on the channel. Recommendations and On This Day use fixed lists. Popular With Everyone and Staff Picks use their default sort order.
-- Browse daily, weekly, monthly, and Knight rankings.
+- Browse daily, weekly, monthly, and Knight rankings, and view comics by uploader.
 
 ### Comic details and interactions
 
@@ -89,14 +92,15 @@ In the app, open Settings → About → Changelog to see the version history.
 - View details and chapter lists for downloaded comics offline. Opening an older download while online fills in missing information.
 - Tap authors, tags, or categories to search. Read status is tracked per chapter, and newly added unread chapters show an update badge.
 - Sort and paginate comments by newest, oldest, or most liked.
-- Like, reply to, or post comments, and expand nested replies.
+- Like and post comments, and open a dedicated replies page with pagination, sharing, and reporting. Likes update immediately.
 - Share a comic through the system share sheet.
 
 ### Reader
 
 - Choose from five reading modes. The app remembers the last mode across comics and restarts.
 - The top glass toolbar shows the chapter and title and provides download and settings controls. The bottom toolbar shows the page number and lets you switch chapters.
-- Tap the page number to open the progress slider. The target page number updates while you drag, and releasing jumps to that page. The toolbar returns after a short pause.
+- Tap the page number to open the progress slider. The target page number and image preview update while you drag, and releasing jumps to that page. The toolbar returns after a short pause.
+- Auto-reading supports three speeds.
 - Download the current chapter, all chapters, or a range. The chapter picker supports selecting or clearing all chapters.
 - Export the current chapter as a PDF or ZIP of images, with a choice of filename and destination.
 - Lock portrait or landscape orientation, adjust brightness, and resume at the last page.
@@ -114,13 +118,15 @@ In the app, open Settings → About → Changelog to see the version history.
 
 ### Search
 
-- Search by keyword, popular term, author keyword, tag, or category.
+- Search by keyword, popular term, author keyword, uploader, tag, or category.
+- Advanced search supports multiple categories, translation groups, and saved searches.
 - Sort results, load more pages, retry failures, and skip duplicates. Cross-device app continuation preserves search criteria.
 - View or clear search history.
 
 ### Settings and networking
 
-- Choose a light, dark, or system theme and adjust the glass effect.
+- Appearance settings include light, dark, and system modes, preset and custom accent colors, and switchable app icons.
+- Adjust the glass effect level and choose from five panel thickness levels.
 - One animation switch controls button feedback, card presses, image placeholders, and toolbar transitions.
 - Configure automatic check-in, screenshot blocking, and tag exclusions for channels and search.
 - Favorite updates are optional. Once enabled, the app checks for new chapters on launch or when it returns to the foreground and sends a system notification. The first check sets the baseline.
@@ -140,7 +146,8 @@ In the app, open Settings → About → Changelog to see the version history.
 
 | Version | Highlights |
 |---|---|
-| **v1.5.3** | Appearance settings, custom accent colors, switchable app icons, and five panel thickness levels. Reader, cache, and DNS fixes. |
+| **v1.5.4** | Advanced and saved searches, auto-reading, and page previews. Improved comments, profiles, and Knight rankings. Fixed a crash caused by older cached data. |
+| v1.5.3 | Appearance settings, custom accent colors, switchable app icons, and five panel thickness levels. Reader, cache, and DNS fixes. |
 | v1.5.2 | Auto, Single Page, and Double Page layouts, page curl, full-area gestures, and chapter boundary hints. Reader settings tabs and improved favorite and like feedback. |
 | v1.5.1 | Fixed offline access to details and chapters. Saved comic metadata and chapter lists, and improved offline navigation and messages. |
 | v1.5.0 | Favorite update notifications, chapter badges, metadata search, and secure credential migration. Reader and navigation fixes. |
