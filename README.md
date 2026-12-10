@@ -232,3 +232,13 @@ entry/src/main/resources/           字符串、颜色（浅色 / 深色）与�
 ## License
 
 本项目基于 [GNU General Public License v3.0](LICENSE) 开源。
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=lomocatap%2Fbika-harmonyos&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=lomocatap/bika-harmonyos&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=lomocatap/bika-harmonyos&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=lomocatap/bika-harmonyos&type=date&legend=top-left" />
+ </picture>
+</a>
