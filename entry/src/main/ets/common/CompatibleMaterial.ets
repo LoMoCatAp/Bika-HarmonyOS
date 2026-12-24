@@ -1,4 +1,4 @@
-import { CommonModifier, uiMaterial } from '@kit.ArkUI';
+import { CommonModifier, SelectModifier, uiMaterial } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { COLOR_CARD } from './Constants';
@@ -84,11 +84,39 @@ export class GlassCapsuleMaterial extends CommonModifier {
         console.warn('[CompatibleMaterial] capsule material unavailable: ' + String(error));
       }
     }
+    instance.backgroundColor(this.fallbackColor);
     const empty = noImmersiveMaterial();
     if (empty !== undefined) {
-      instance.systemMaterial(empty);
+      try {
+        instance.systemMaterial(empty);
+      } catch (_error) {
+        // 部分系统只提供接口声明，保留已设置的实色背板。
+      }
     }
-    instance.backgroundColor(this.fallbackColor);
+  }
+}
+
+/** 读取同一份菜单配置，避免支持光感但创建失败时仍返回透明背景。 */
+export class MaterialSelectMenuStyle extends SelectModifier {
+  private readonly options: MenuOptions;
+
+  constructor(options: MenuOptions) {
+    super();
+    this.options = options;
+  }
+
+  applyNormalAttribute(instance: SelectAttribute): void {
+    if (deviceInfo.sdkApiVersion >= 26) {
+      try {
+        instance.menuSystemMaterial(this.options.systemMaterial);
+      } catch (_error) {
+        instance.menuBackgroundColor(COLOR_CARD);
+        instance.menuBackgroundBlurStyle(BlurStyle.NONE);
+        return;
+      }
+    }
+    instance.menuBackgroundColor(this.options.backgroundColor);
+    instance.menuBackgroundBlurStyle(this.options.backgroundBlurStyle);
   }
 }
 

@@ -116,9 +116,13 @@ export class CacheManager {
 
   // ─── 通用方法 ───
 
+  private savingReaderVisit: boolean = false;
+
   private put(key: string, value: string): void {
     this.prefs?.putSync(key, value);
-    this.prefs?.flushSync();
+    if (!this.savingReaderVisit) {
+      this.prefs?.flushSync();
+    }
   }
 
   private getString(key: string, defVal: string = ''): string {
@@ -607,6 +611,28 @@ export class CacheManager {
       .map((chapter: ChapterUpdateChapter): number => chapter.order);
   }
 
+  /** 一次进入章节只提交一次，避免在首帧前为每个历史字段同步刷盘。此段内不跨异步边界。 */
+  saveReaderVisit(comicId: string, title: string, order: number, cover: string, page: number, pages?: string): void {
+    this.savingReaderVisit = true;
+    try {
+      this.saveReadProgress(comicId, order);
+      this.saveHistoryItem(comicId, title, order, cover);
+      this.savePageProgress(comicId, order, page);
+      if (pages !== undefined) {
+        this.saveChapterPages(comicId, order, pages);
+      }
+    } finally {
+      this.savingReaderVisit = false;
+      this.flushReaderProgress();
+    }
+  }
+
+  private flushReaderProgress(): void {
+    this.prefs?.flush().catch((_error: Error): void => {
+      console.warn('[CacheManager] reading progress flush failed');
+    });
+  }
+
   saveReadProgress(comicId: string, order: number): void {
     if (!comicId || !Number.isInteger(order) || order <= 0) {
       return;
@@ -657,7 +683,10 @@ export class CacheManager {
 
   /** 页级进度：某话读到第几页 */
   savePageProgress(comicId: string, order: number, pageIndex: number): void {
-    this.put('page_' + comicId + '_' + order, pageIndex.toString());
+    this.prefs?.putSync('page_' + comicId + '_' + order, pageIndex.toString());
+    if (!this.savingReaderVisit) {
+      this.flushReaderProgress();
+    }
   }
 
   getPageProgress(comicId: string, order: number): number {

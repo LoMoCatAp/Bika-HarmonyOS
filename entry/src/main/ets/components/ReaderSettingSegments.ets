@@ -1,7 +1,7 @@
 import { ACCENT_COLORS_KEY, AccentColors, DEFAULT_ACCENT_COLORS } from '../common/AppearanceAccent';
 import { CapsuleSegmentButtonV2, ColorMetrics, SegmentButtonV2Items, TabSegmentButtonV2 } from '@kit.ArkUI';
-import { COLOR_CARD, COLOR_TEXT_TITLE } from '../common/Constants';
-import { compatiblePopupMaterial, noImmersiveMaterial, supportsComponentImmersiveMaterial } from '../common/CompatibleMaterial';
+import { COLOR_TEXT_TITLE } from '../common/Constants';
+import { compatibleMenuOptions, MaterialSelectMenuStyle, noImmersiveMaterial } from '../common/CompatibleMaterial';
 
 @Component
 export struct ReaderSettingSegments {
@@ -57,9 +57,7 @@ export struct ReaderSettingSelect {
       Select(this.options)
         .selected(this.selected)
         .value(this.options[this.selected]?.value ?? '')
-        .menuSystemMaterial(compatiblePopupMaterial(undefined, this.materialStyle, this.materialLevel) ?? noImmersiveMaterial())
-        .menuBackgroundColor(supportsComponentImmersiveMaterial() ? undefined : COLOR_CARD)
-        .menuBackgroundBlurStyle(supportsComponentImmersiveMaterial() ? undefined : BlurStyle.NONE)
+        .attributeModifier(new MaterialSelectMenuStyle(compatibleMenuOptions({}, this.materialStyle, this.materialLevel)))
         .height(44)
         .accessibilityText(this.label)
         .onSelect((index: number): void => this.onSelect(index))

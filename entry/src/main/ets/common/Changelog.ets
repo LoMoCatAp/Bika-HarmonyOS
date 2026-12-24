@@ -8,6 +8,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '1.5.5',
+    date: '2026-12-23',
+    items: [
+      '翻页和条漫模式支持滑动切话。',
+      '自动阅读增至五档，支持暂停后继续。',
+      '优化条漫滚动，新增相邻章节预加载。',
+      '修复从推荐作品返回时跳回主页的问题。',
+      '完善阅读器按钮和菜单的沉浸光感适配。'
+    ]
+  },
+  {
     version: '1.5.4',
     date: '2026-12-03',
     items: [

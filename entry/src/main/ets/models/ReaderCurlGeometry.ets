@@ -55,13 +55,13 @@ export function readerCurlTarget(index: number, count: number, offset: number, r
   return delta !== 0 && validReaderSpread(index, count) && validReaderSpread(target, count) ? target : -1;
 }
 
-export function readerBoundarySwipeDelta(index: number, count: number, offset: number,
+export function readerBoundarySwipeDelta(atStart: boolean, atEnd: boolean, offset: number,
   crossOffset: number, rtl: boolean): number {
-  if (!validReaderSpread(index, count) || Math.abs(offset) < 24 || Math.abs(offset) < Math.abs(crossOffset) * 0.65) {
+  if (Math.abs(offset) < 24 || Math.abs(offset) < Math.abs(crossOffset) * 0.65) {
     return 0;
   }
   const delta = readerSwipeDelta(offset, rtl);
-  return validReaderSpread(index + delta, count) ? 0 : delta;
+  return (delta < 0 && atStart) || (delta > 0 && atEnd) ? delta : 0;
 }
 
 export function readerSideTapDelta(x: number, width: number, rtl: boolean): number {

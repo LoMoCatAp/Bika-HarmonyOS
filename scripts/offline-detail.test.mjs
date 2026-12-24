@@ -223,15 +223,16 @@ test('late results cannot overwrite another comic or an account changed during t
 });
 test('offline reader previous/next traverses only downloaded chapters and online navigation remains sequential', () => {
   const source = read('pages/ReaderPage.ets');
-  const methods = section(source, '  private updateChapterButtons()', '  private onImageFailed(');
-  const autoRead = section(source, '  private stopAutoReading()', '  private setAutoReading(');
+  const methods = section(source, '  private adjacentChapter(', '  /** 音量键回调');
+  const autoRead = section(source, '  private stopAutoReading(', '  private setAutoReading(');
+  const stopStripMotion = section(source, '  private stopAutoReadStripMotion()', '  private recheckAutoReadStrip(');
   const cleared = [];
-  const { Reader } = load(`export class Reader {\n${methods}\n${autoRead}\n}`, {}, {
+  const { Reader } = load(`export class Reader {\n${methods}\n${autoRead}\n${stopStripMotion}\n}`, {}, {
     Edge: { Top: 0 }, clearTimeout: id => cleared.push(id)
   });
   const page = new Reader(); Object.assign(page, { currentOrder: 5, epsCount: 7, offlineOnly: true,
     localChapterOrders: [5, 7], autoReading: true, autoReadTimer: 12, persistPageIndex() {}, publishCurrentReading() {},
-    scrollScroller: { scrollEdge() {} }, loadLocalChapter() {} });
+    loadImagesWithCache(order) { this.currentOrder = order; this.updateChapterButtons(); } });
   page.updateChapterButtons(); assert.equal(page.hasPrevChapter, false); assert.equal(page.hasNextChapter, true);
   page.goNextChapter(); assert.equal(page.currentOrder, 7); assert.equal(page.hasNextChapter, false);
   assert.equal(page.autoReading, false); assert.deepEqual(cleared, [12]);

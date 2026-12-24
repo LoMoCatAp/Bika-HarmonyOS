@@ -30,6 +30,10 @@ export class ImageLoader {
   /** 磁盘缓存目录 */
   private static diskDir: string = '';
   private static diskReady: boolean = false;
+  private static diskBytes: number = 0;
+  private static diskEntries: Map<string, number> = new Map();
+  private static diskQueue: Promise<void> = Promise.resolve();
+  private static cacheRevision: number = 0;
 
   static setCustomImageIps(ips: string[]): void {
     ImageLoader.customImageIps = ips.slice(0);
@@ -44,7 +48,7 @@ export class ImageLoader {
       }
       ImageLoader.diskDir = dir;
       ImageLoader.diskReady = true;
-      ImageLoader.evictDiskIfNeeded();
+      ImageLoader.diskQueue = ImageLoader.indexDisk(ImageLoader.cacheRevision);
     } catch (err) {
       console.warn('[ImageLoader] initDiskCache failed: ' + JSON.stringify(err));
     }
@@ -75,71 +79,100 @@ export class ImageLoader {
     }
   }
 
-  /** 从磁盘缓存读字节（未命中返回 null） */
-  private static readDisk(url: string): ArrayBuffer | null {
-    if (!ImageLoader.diskReady) {
-      return null;
-    }
-    let path = ImageLoader.diskPath(url);
+  /** 启动时异步建立一次索引，之后按新增文件维护容量，避免每张图片落盘都遍历缓存目录。 */
+  private static async indexDisk(revision: number): Promise<void> {
     try {
-      if (!fs.accessSync(path)) {
-        return null;
-      }
-      let stat = fs.statSync(path);
-      let buf = new ArrayBuffer(stat.size);
-      let file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      fs.readSync(file.fd, buf);
-      fs.closeSync(file.fd);
-      return buf;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  /** 写磁盘缓存（后台尽力而为，不阻塞显示） */
-  private static writeDisk(url: string, bytes: ArrayBuffer): void {
-    if (!ImageLoader.diskReady) {
-      return;
-    }
-    let path = ImageLoader.diskPath(url);
-    try {
-      if (!fs.accessSync(path)) {
-        let file = fs.openSync(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE);
-        fs.writeSync(file.fd, bytes);
-        fs.closeSync(file.fd);
-        ImageLoader.evictDiskIfNeeded();
-      }
-    } catch (err) {
-      // 磁盘缓存失败不影响显示
-    }
-  }
-
-  /** 超出上限时按修改时间淘汰最旧文件 */
-  private static evictDiskIfNeeded(): void {
-    if (!ImageLoader.diskReady) {
-      return;
-    }
-    try {
-      let files = fs.listFileSync(ImageLoader.diskDir);
-      let entries: DiskEntry[] = [];
-      let total = 0;
-      for (let name of files) {
-        let path = ImageLoader.diskDir + '/' + name;
-        let stat = fs.statSync(path);
-        entries.push({ path: path, mtime: stat.mtime, size: stat.size });
-        total += stat.size;
-      }
-      entries.sort((a, b) => a.mtime - b.mtime);
-      for (let e of entries) {
-        if (total <= ImageLoader.MAX_DISK_BYTES) {
-          break;
+      const entries: DiskEntry[] = [];
+      for (const name of await fs.listFile(ImageLoader.diskDir)) {
+        if (revision !== ImageLoader.cacheRevision) {
+          return;
         }
-        fs.unlinkSync(e.path);
-        total -= e.size;
+        const path = ImageLoader.diskDir + '/' + name;
+        try {
+          const stat = await fs.stat(path);
+          entries.push({ path, mtime: stat.mtime, size: stat.size });
+        } catch (_error) {
+          // 文件可能已被系统清理。
+        }
       }
-    } catch (err) {
-      // 忽略淘汰失败
+      if (revision !== ImageLoader.cacheRevision) {
+        return;
+      }
+      entries.sort((a: DiskEntry, b: DiskEntry): number => a.mtime - b.mtime);
+      ImageLoader.diskEntries.clear();
+      ImageLoader.diskBytes = 0;
+      for (const entry of entries) {
+        ImageLoader.diskEntries.set(entry.path, entry.size);
+        ImageLoader.diskBytes += entry.size;
+      }
+      await ImageLoader.trimDisk(revision);
+    } catch (_error) {
+      // 缓存不可用不影响正常加载。
     }
+  }
+
+  private static async trimDisk(revision: number): Promise<void> {
+    for (const path of ImageLoader.diskEntries.keys()) {
+      if (revision !== ImageLoader.cacheRevision || ImageLoader.diskBytes <= ImageLoader.MAX_DISK_BYTES) {
+        break;
+      }
+      ImageLoader.diskBytes -= ImageLoader.diskEntries.get(path) ?? 0;
+      ImageLoader.diskEntries.delete(path);
+      try {
+        await fs.unlink(path);
+      } catch (_error) {
+        // 已被系统清理时继续淘汰。
+      }
+    }
+  }
+
+  private static async readDisk(url: string): Promise<ArrayBuffer | null> {
+    if (!ImageLoader.diskReady) {
+      return null;
+    }
+    try {
+      const file = await fs.open(ImageLoader.diskPath(url), fs.OpenMode.READ_ONLY);
+      try {
+        const stat = await fs.stat(file.fd);
+        const bytes = new ArrayBuffer(stat.size);
+        return stat.size > 0 && await fs.read(file.fd, bytes) === stat.size ? bytes : null;
+      } finally {
+        await fs.close(file);
+      }
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  /** 解码通过才缓存，写入和淘汰串行执行，不等待磁盘操作就可以出图。 */
+  private static writeDisk(url: string, bytes: ArrayBuffer, revision: number): void {
+    if (!ImageLoader.diskReady || bytes.byteLength > ImageLoader.MAX_DISK_BYTES) {
+      return;
+    }
+    const path = ImageLoader.diskPath(url);
+    ImageLoader.diskQueue = ImageLoader.diskQueue.then(async (): Promise<void> => {
+      if (revision !== ImageLoader.cacheRevision) {
+        return;
+      }
+      const file = await fs.open(path, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      let written: number = 0;
+      try {
+        written = await fs.write(file.fd, bytes);
+      } finally {
+        await fs.close(file);
+      }
+      if (revision !== ImageLoader.cacheRevision || written !== bytes.byteLength) {
+        await fs.unlink(path);
+        return;
+      }
+      ImageLoader.diskBytes -= ImageLoader.diskEntries.get(path) ?? 0;
+      ImageLoader.diskEntries.delete(path);
+      ImageLoader.diskEntries.set(path, written);
+      ImageLoader.diskBytes += written;
+      await ImageLoader.trimDisk(revision);
+    }).catch((_error: Error): void => {
+      // 磁盘缓存失败不影响显示。
+    });
   }
 
   /** 磁盘缓存占用字节数 */
@@ -197,49 +230,82 @@ export class ImageLoader {
 
   /** 同步取缓存（供组件首帧使用） */
   static getCached(url: string): PixelMap | null {
-    let pm = ImageLoader.cache.get(url);
+    const pm = ImageLoader.cache.get(url);
+    if (pm !== undefined) {
+      ImageLoader.touch(url);
+    }
     return pm ?? null;
+  }
+
+  static cachedCandidate(urls: string[]): PixelMap | null {
+    for (const url of urls) {
+      const pm = ImageLoader.getCached(url);
+      if (pm !== null) {
+        return pm;
+      }
+    }
+    return null;
+  }
+
+  private static async decode(bytes: ArrayBuffer): Promise<PixelMap> {
+    const source = image.createImageSource(bytes);
+    try {
+      return await source.createPixelMap();
+    } finally {
+      await source.release();
+    }
+  }
+
+  private static async loadOne(url: string, revision: number): Promise<PixelMap> {
+    const bytes = await ImageLoader.readDisk(url);
+    if (bytes !== null) {
+      try {
+        return await ImageLoader.decode(bytes);
+      } catch (_error) {
+        // 损坏的缓存由本次成功的网络结果替换。
+      }
+    }
+    return ImageLoader.download(url, revision);
   }
 
   /** 按候选顺序加载，全部失败抛最后一个错误 */
   static async load(urls: string[]): Promise<PixelMap> {
+    const cached = ImageLoader.cachedCandidate(urls);
+    if (cached !== null) {
+      return cached;
+    }
+    const revision = ImageLoader.cacheRevision;
+    // 镜像已落盘时先解码本地文件，避免每次都重新等原站超时。
+    const local = urls.find((url: string): boolean => !!url && ImageLoader.diskEntries.has(ImageLoader.diskPath(url)));
+    const candidates = local !== undefined && local !== urls[0]
+      ? [local].concat(urls.filter((url: string): boolean => url !== local)) : urls;
     let lastErr: Error = new Error('no valid url');
-    for (let url of urls) {
-      if (!url || url.length === 0) {
+    for (const url of candidates) {
+      if (!url || revision !== ImageLoader.cacheRevision) {
         continue;
       }
-      let cached = ImageLoader.cache.get(url);
-      if (cached !== undefined) {
-        ImageLoader.touch(url);
-        return cached;
+      const ready = ImageLoader.getCached(url);
+      if (ready !== null) {
+        return ready;
       }
-      // 磁盘缓存命中：直接解码
-      let diskBytes = ImageLoader.readDisk(url);
-      if (diskBytes !== null) {
-        try {
-          let source = image.createImageSource(diskBytes);
-          let pm = await source.createPixelMap();
-          ImageLoader.put(url, pm);
-          return pm;
-        } catch (err) {
-          console.warn('[ImageLoader] 磁盘缓存解码失败 ' + url);
-        }
+      // 预读、页面和滑条共享磁盘解码及网络请求。主站失败时所有等待者都能继续尝试镜像。
+      let task = ImageLoader.pending.get(url);
+      if (task === undefined) {
+        task = ImageLoader.loadOne(url, revision);
+        ImageLoader.pending.set(url, task);
       }
-      let pending = ImageLoader.pending.get(url);
-      if (pending !== undefined) {
-        return pending;
-      }
-      let task = ImageLoader.download(url);
-      ImageLoader.pending.set(url, task);
       try {
-        let pm = await task;
-        ImageLoader.put(url, pm);
+        const pm = await task;
+        if (revision === ImageLoader.cacheRevision && !ImageLoader.cache.has(url)) {
+          ImageLoader.put(url, pm);
+        }
         return pm;
       } catch (err) {
         lastErr = err as Error;
-        console.warn('[ImageLoader] 下载失败 ' + url + ': ' + lastErr.message);
       } finally {
-        ImageLoader.pending.delete(url);
+        if (ImageLoader.pending.get(url) === task) {
+          ImageLoader.pending.delete(url);
+        }
       }
     }
     throw lastErr;
@@ -289,14 +355,14 @@ export class ImageLoader {
   }
 
   /** 下载并解码为 PixelMap（含自定义 DNS 直连变体） */
-  private static async download(url: string): Promise<PixelMap> {
+  private static async download(url: string, revision: number): Promise<PixelMap> {
     // 代理模式：域名直发，由系统代理分流
     if (ImageLoader.proxyMode()) {
       let headers: Record<string, string> = { 'User-Agent': 'okhttp/3.8.1' };
       let bytes = await BikaHttpClient.downloadBinaryViaProxy(url, headers);
-      ImageLoader.writeDisk(url, bytes);
-      let source = image.createImageSource(bytes);
-      return await source.createPixelMap();
+      const pm = await ImageLoader.decode(bytes);
+      ImageLoader.writeDisk(url, bytes, revision);
+      return pm;
     }
     let host = ImageLoader.hostOf(url);
     let variants = ImageLoader.ipVariants(url);
@@ -310,10 +376,9 @@ export class ImageLoader {
           headers['Host'] = host;
         }
         let bytes = await BikaHttpClient.downloadBinary(candidate, headers, isIpDirect ? host : '');
-        // 成功字节先落盘（失败不影响显示）
-        ImageLoader.writeDisk(url, bytes);
-        let source = image.createImageSource(bytes);
-        return await source.createPixelMap();
+        const pm = await ImageLoader.decode(bytes);
+        ImageLoader.writeDisk(url, bytes, revision);
+        return pm;
       } catch (err) {
         lastErr = err as Error;
       }
@@ -347,6 +412,10 @@ export class ImageLoader {
 
   /** 清空内存 + 磁盘图片缓存 */
   static clearCache(): void {
+    ImageLoader.cacheRevision++;
+    ImageLoader.pending.clear();
+    ImageLoader.diskEntries.clear();
+    ImageLoader.diskBytes = 0;
     ImageLoader.cache.clear();
     ImageLoader.order = [];
     if (ImageLoader.diskReady) {

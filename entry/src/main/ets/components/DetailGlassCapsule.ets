@@ -45,7 +45,8 @@ export struct DetailGlassCapsule {
       Row()
         .width('100%').height(this.capsuleHeight)
         .borderRadius(this.capsuleHeight / 2)
-        .backgroundColor(immersiveCapsuleTint(this.materialLevel, this.darkMode()))
+        .backgroundColor(this.readerMaterial ? immersiveCapsuleTint(this.materialLevel, true, '1C1C1E')
+          : immersiveCapsuleTint(this.materialLevel, this.darkMode()))
         .hitTestBehavior(HitTestMode.None)
         .accessibilityLevel('no-hide-descendants')
       Row() {

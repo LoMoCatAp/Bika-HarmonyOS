@@ -33,6 +33,7 @@ I built this project to learn ArkTS and ArkUI. If you find it helpful, consider 
 - [Project structure](#project-structure)
 - [Feedback](#feedback)
 - [License](#license)
+- [Star History](#star-history)
 
 ## Screenshots
 
@@ -49,21 +50,19 @@ I built this project to learn ArkTS and ArkUI. If you find it helpful, consider 
 
 ## Release notes
 
-**v1.5.4 · Advanced Search and Auto-Reading**
+**v1.5.5 · Reader Improvements**
 
-- Added advanced search with multiple categories, translation-group search, and saved searches. View an uploader's comics from comic details or the Knight rankings.
-- Added a dedicated comment replies page with pagination, sharing, and reporting. Likes update immediately.
-- Added auto-reading at three speeds and page previews while dragging the reader progress slider.
-- Added avatar editing and pagination for My Comments and Notifications.
-- The launch icon now follows the selected app icon, and bottom navigation icons have spring press feedback.
-- Refined the Knight rankings and single-column subpage layouts, and fixed stale results overriding the current ranking when switching quickly.
-- Fixed a crash when opening comic details from older cached data.
+- Swipe between chapters in both paged and continuous reading modes.
+- Auto-reading now offers five speeds and lets you pause and resume.
+- Scrolling is smoother in continuous mode, and the reader preloads adjacent chapters.
+- Going back from a recommended comic now returns you to the original comic instead of the home screen.
+- Improved support for glass effects on reader buttons and menus.
 
 This release targets **API 26**. Glass effects on toasts and system dialogs require **HarmonyOS 7.0.0 or later**.
 
 Sign the HAP before installing it. To keep your login and local data when upgrading, use the same signing certificate as your current installation. 
 
-[Download HAP](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/download/v1.5.4/Bika-HarmonyOS-1.5.4.hap) · [GitHub release](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/tag/v1.5.4)
+[Download HAP](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/download/v1.5.5/Bika-HarmonyOS-1.5.5.hap) · [GitHub release](https://github.com/LoMoCatAp/Bika-HarmonyOS/releases/tag/v1.5.5)
 
 In the app, open Settings → About → Changelog to see the version history.
 
@@ -100,7 +99,8 @@ In the app, open Settings → About → Changelog to see the version history.
 - Choose from five reading modes. The app remembers the last mode across comics and restarts.
 - The top glass toolbar shows the chapter and title and provides download and settings controls. The bottom toolbar shows the page number and lets you switch chapters.
 - Tap the page number to open the progress slider. The target page number and image preview update while you drag, and releasing jumps to that page. The toolbar returns after a short pause.
-- Auto-reading supports three speeds.
+- Swipe between chapters in paged or continuous mode. The reader preloads adjacent chapters.
+- Choose from five auto-reading speeds and pause or resume at any time.
 - Download the current chapter, all chapters, or a range. The chapter picker supports selecting or clearing all chapters.
 - Export the current chapter as a PDF or ZIP of images, with a choice of filename and destination.
 - Lock portrait or landscape orientation, adjust brightness, and resume at the last page.
@@ -146,6 +146,7 @@ In the app, open Settings → About → Changelog to see the version history.
 
 | Version | Highlights |
 |---|---|
+| **v1.5.5** | Swipe between chapters, choose from five auto-reading speeds, and preload adjacent chapters. Improved scrolling and glass effects. Fixed back navigation from recommendations. |
 | **v1.5.4** | Advanced and saved searches, auto-reading, and page previews. Improved comments, profiles, and Knight rankings. Fixed a crash caused by older cached data. |
 | v1.5.3 | Appearance settings, custom accent colors, switchable app icons, and five panel thickness levels. Reader, cache, and DNS fixes. |
 | v1.5.2 | Auto, Single Page, and Double Page layouts, page curl, full-area gestures, and chapter boundary hints. Reader settings tabs and improved favorite and like feedback. |

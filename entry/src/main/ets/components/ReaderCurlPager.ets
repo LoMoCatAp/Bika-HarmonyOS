@@ -390,7 +390,8 @@ export struct ReaderCurlPager {
       return;
     }
     if (!this.busy) {
-      const delta = readerBoundarySwipeDelta(this.index, this.count, event.offsetX, event.offsetY ?? 0, this.rtl);
+      const delta = readerBoundarySwipeDelta(this.index === 0 && this.count > 0,
+        this.index >= 0 && this.index === this.count - 1, event.offsetX, event.offsetY ?? 0, this.rtl);
       if (delta !== 0) {
         this.onBoundaryTurn(delta);
       }

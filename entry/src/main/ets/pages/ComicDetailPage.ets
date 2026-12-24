@@ -164,6 +164,7 @@ struct ComicDetailPage {
   private comicId: string = '';
   private detailRequestId: number = 0;
   private openingMetadataSearch: boolean = false;
+  private openingRecommendation: boolean = false;
   private apiService: ApiService = ApiService.getInstance();
   private cacheManager: CacheManager | null = null;
   private detailScroller: Scroller = new Scroller();
@@ -175,6 +176,7 @@ struct ComicDetailPage {
   /** 应用接续：本页可见即发布「当前页面」（从阅读器返回时也会重新发布） */
   onPageShow(): void {
     this.openingMetadataSearch = false;
+    this.openingRecommendation = false;
     this.loadReadStatus();
     this.updateDetailInsets();
     publishContinuationRoute(ROUTE_COMIC_DETAIL, { comicId: this.comicId, comicTitle: this.comicTitle
@@ -184,7 +186,7 @@ struct ComicDetailPage {
   async aboutToAppear(): Promise < void> {
   this.commentRefreshContent = new ComponentContent(this.getUIContext(), wrapBuilder(detailCommentRefreshPlaceholder));
   this.observeDetailWindow();
-  let params = router.getParams() as DetailRouterParams;
+  let params = this.getUIContext().getRouter().getParams() as DetailRouterParams;
   if(params) {
     this.comicId = params.comicId;
     this.comicTitle = params.comicTitle || '详情';
@@ -432,6 +434,22 @@ if (this.isCurrentDetailRequest(requestId, comicId, account)) {
   return requestId === this.detailRequestId && comicId === this.comicId
     && (this.cacheManager?.getEmail() ?? '') === account;
 }
+
+  private async openRecommendation(comic: ComicViewModel): Promise<void> {
+    if (this.openingRecommendation) {
+      return;
+    }
+    this.openingRecommendation = true;
+    const params: DetailRouterParams = { comicId: comic.id, comicTitle: comic.title };
+    try {
+      // 推荐作品使用独立页面实例，保留来源详情和滚动位置。
+      await this.getUIContext().getRouter().pushUrl({ url: 'pages/ComicDetailPage', params: params },
+        router.RouterMode.Standard);
+    } catch (_err) {
+      this.openingRecommendation = false;
+      showImmersiveToast({ message: '打开作品失败，请重试', duration: 1600 });
+    }
+  }
 
   private openMetadataSearch(value: string, kind: ComicSearchKind, displayName: string = ''): void {
   const keyword = value.trim();
@@ -1229,26 +1247,9 @@ detailTab() {
               Grid() {
                 ForEach(this.recommendations, (rec: ComicViewModel): void => {
                   GridItem() { ComicCard({ comic: rec }) }
-                      .onClick((): void => {
-                    this.comicId = rec.id;
-                    this.comicTitle = rec.title;
-                    this.comic = null;
-                    this.chapters = [];
-                    this.recommendations = [];
-                    this.comments = [];
-                    this.commentLikes = {};
-                    this.replyRoot = null;
-                    this.replyThreads = {};
-                    this.reportedComments = [];
-                    this.commentHasMore = false;
-                    this.lastReadOrder = 0;
-                    this.readChapterOrders = [];
-                    this.updatedChapterOrders = [];
-                    this.detailTitleVisible = false;
-                    this.detailScroller.scrollTo({ xOffset: 0, yOffset: 0 });
-                    this.loadDetail();
-                    this.loadComments();
-                  })
+                    .onClick((): void => {
+                      this.openRecommendation(rec);
+                    })
                 }, (rec: ComicViewModel): string => rec.id)
               }
                 .columnsTemplate(this.recommendationColumns())
@@ -1822,7 +1823,7 @@ detailBackAction() {
     .backgroundColor(Color.Transparent)
     .accessibilityText('返回')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.animationsOn ? 0.94 : 1 })
-    .onClick((): void => router.back())
+    .onClick((): void => this.getUIContext().getRouter().back())
 }
 
 @Builder

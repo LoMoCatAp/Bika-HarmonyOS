@@ -13,6 +13,8 @@ let netImageRenderSequence: number = 0;
 @Component
 export struct NetImage {
   @Prop src: string = '';
+  localPreview?: PixelMap;
+  placeholderRatio?: number;
   @Prop candidates: string[] = [];
   @Prop fit: ImageFit = ImageFit.Cover;
   @Prop radius: number = 0;
@@ -36,6 +38,10 @@ export struct NetImage {
 
   aboutToAppear(): void {
     this.alive = true;
+    this.pixelMap = this.localPreview ?? ImageLoader.getCached(this.src) ?? ImageLoader.cachedCandidate(this.candidates);
+    if (this.pixelMap !== null || this.src.startsWith('file://')) {
+      return;
+    }
     let animOn = AppStorage.get<boolean>('bika_animations') ?? true;
     if (animOn && !this.darkLoading) {
       animateTo({
@@ -86,9 +92,15 @@ export struct NetImage {
     }
     try {
       let pm = await ImageLoader.load(urls);
+      if (!this.alive) {
+        return;
+      }
       this.pixelMap = pm;
       this.retryCount = 0;
     } catch (err) {
+      if (!this.alive) {
+        return;
+      }
       this.failed = true;
       this.errorText = (err as Error).message || '加载失败';
       // BIKA RetryableAsyncImage 退避重试语义
@@ -111,7 +123,7 @@ export struct NetImage {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.src.startsWith('file://')) {
+      if (this.src.startsWith('file://') && this.pixelMap === null) {
         Image(this.src)
           .width('100%')
           .height(this.fillParent ? '100%' : undefined)
@@ -166,7 +178,8 @@ export struct NetImage {
           }
         }
         .width('100%')
-        .height(this.fillParent ? '100%' : 180)
+        .height(this.fillParent ? '100%' : this.placeholderRatio === undefined ? 180 : undefined)
+        .aspectRatio(this.placeholderRatio)
         .justifyContent(FlexAlign.Center)
         .backgroundColor(this.darkLoading ? '#26272B' : this.placeholderColor)
         .borderRadius(this.topRadius > 0
@@ -181,7 +194,8 @@ export struct NetImage {
           }
         }
           .width('100%')
-          .height(this.fillParent ? '100%' : 180)
+          .height(this.fillParent ? '100%' : this.placeholderRatio === undefined ? 180 : undefined)
+          .aspectRatio(this.placeholderRatio)
           .justifyContent(FlexAlign.Center)
           .backgroundColor(this.darkLoading ? '#26272B' : this.placeholderColor)
           .opacity(this.darkLoading ? 1 : this.pulse)

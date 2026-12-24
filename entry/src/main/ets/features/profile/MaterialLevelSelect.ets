@@ -1,27 +1,8 @@
-import { SelectModifier } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
-import { compatibleMenuOptions } from '../../common/CompatibleMaterial';
+import { compatibleMenuOptions, MaterialSelectMenuStyle } from '../../common/CompatibleMaterial';
 import { showImmersiveToast } from '../../common/ImmersiveToast';
 import { CacheManager } from '../../common/CacheManager';
 import { COLOR_TEXT_SECONDARY, COLOR_TEXT_TITLE } from '../../common/Constants';
 import { MaterialOption, MATERIAL_OPTIONS, MATERIAL_STYLE_OPTIONS } from './ProfileOptions';
-
-class MaterialSelectMenuStyle extends SelectModifier {
-  private readonly options: MenuOptions;
-
-  constructor(options: MenuOptions) {
-    super();
-    this.options = options;
-  }
-
-  applyNormalAttribute(instance: SelectAttribute): void {
-    if (deviceInfo.sdkApiVersion >= 26) {
-      instance.menuSystemMaterial(this.options.systemMaterial);
-    }
-    instance.menuBackgroundColor(this.options.backgroundColor);
-    instance.menuBackgroundBlurStyle(this.options.backgroundBlurStyle);
-  }
-}
 
 @Component
 export struct MaterialLevelSelect {

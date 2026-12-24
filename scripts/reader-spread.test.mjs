@@ -76,11 +76,20 @@ const names = ['rebuildPageSpreads','resetPageSpreads','queuePagerRelocation','c
   'currentReaderPage','clampProgressPage','jumpToReaderPage','turnByVolume','changePageLayout','changeFirstImageSingle',
   'updateReaderWindowSize','updateReaderWindowHeight','restoreLastPage','switchReadingMode','aboutToAppear','changeReaderStripWidth',
   'usesReaderCurl','changeTurnEffect','changeReaderStatus','onReaderPagerClick','onReaderImageDecoded','isReaderSpreadDecoded',
-  'showReaderPageBoundary','onReaderNativePagerTouch','isImmersiveReading','syncReaderSystemBars',
+  'showReaderPageBoundary','onReaderContentTouch','onReaderBoundaryTouch','onReaderBoundaryTurn',
+  'cancelChapterSwipe','canSwipeAtChapterBoundary','isStripAtStart','isImmersiveReading','syncReaderSystemBars',
   'onPageShow','onPageHide','stopObservingReaderInsets','toggleControls','cancelReaderControlsTransition',
-  'clearReaderControlsReveal','finishReaderControlsReveal','finishReaderControlsWhenInsetsReady','animateReaderControls'];
+  'clearReaderControlsReveal','finishReaderControlsReveal','finishReaderControlsWhenInsetsReady','animateReaderControls',
+  'stopAutoReading','setAutoReading','setAutoReadSpeed','scheduleAutoReading','stopAutoReadStripMotion',
+  'recheckAutoReadStrip','autoReadingTick','autoScrollStrip','autoTurnPage','waitForAutoReadImage','finishAutoReading',
+  'onAutoReadButtonTouch','placeReaderAtStripEnd','adjacentChapter','changeChapter','goPrevChapter','goNextChapter',
+  'loadImagesWithCache','applyReaderChapter','updateChapterButtons','warmAdjacentChapter','scheduleChapterWarmup',
+  'cancelChapterWarmup','onStripScrollIndex','persistPageIndex'];
 const source = read('pages/ReaderPage.ets');
 const ast = ts.createSourceFile('ReaderPage.ets',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.ETS);
+const autoReadConstants = ast.statements.filter(node => ts.isVariableStatement(node) &&
+  node.declarationList.declarations.some(declaration => declaration.name.getText(ast).startsWith('READER_AUTO_')))
+  .map(node => node.getText(ast)).join('\n');
 const owner = ast.statements.find(node=>node.name?.getText(ast)==='ReaderPage');
 const methods = names.map(name=>{
   const member=owner.members.find(node=>node.name?.getText(ast)===name); assert(member,name); return member.getText(ast);
@@ -89,12 +98,26 @@ function reader() {
   const frames=[],calls=[],writes=[],messages=[],tips=[],systemBars=[],controlAnimations=[],settings=new Map(),timers=new Map();
   const images=Array.from({length:12},(_,i)=>({url:'image-'+i,failed:false}));
   let timerId=0, provider, params={comicId:'bookA',comicTitle:'Title',currentOrder:1,epsCount:1};
+  let now=10000, stripOffset=0, stripAtEnd=false;
   const cache={isReady:()=>true,getSetting:(key,fallback)=>settings.get(key)??fallback,
     saveSetting:(key,value)=>settings.set(key,value),getPageProgress:()=>7};
   provider=()=>Promise.resolve(cache);
-  const {Subject}=evaluate('export class Subject {\n'+methods+'\n}',{
-    ...model, ...curlModel, CacheManager:{getInstance:()=>provider()},router:{getParams:()=>params},
-    showImmersiveToast:value=>messages.push(value.message),ScrollAlign:{START:0},
+  const {Subject}=evaluate(autoReadConstants+'\nexport class Subject {\n'+methods+'\n}',{
+    ReaderCurlController: class { cancel() {} },
+    SwiperController: class {
+      changeIndex(index, animate) { calls.push([index,animate]); page.onPagerChange(index); }
+    },
+    Scroller: class {
+      scrollToIndex(index, smooth, align) { calls.push(align === 1 ? ['list-end',index,smooth] : ['list',index]); }
+    },
+    ImageDataSource: class {
+      reload(images) { this.images = images; }
+      getData(index) { return this.images[index]; }
+    },
+    ...model, ...curlModel, CacheManager:{getInstance:()=>provider(),getInstanceIfReady:()=>cache},router:{getParams:()=>params},
+    showImmersiveToast:value=>messages.push(value.message),ScrollAlign:{START:0,END:1},Edge:{Bottom:1},
+    curves:{springMotion:()=> 'spring'},
+    Date:{now:()=>now},READER_CHAPTER_SWIPE_MS:2000,
     TouchType:{Down:0,Up:1,Move:2,Cancel:3},Curve:{EaseOut:0},READER_CONTROLS_FADE_MS:180,READER_CONTROLS_REVEAL_TIMEOUT_MS:200,
     WindowHelper:{setReaderSystemBars:(_window,visible,animated)=>systemBars.push([visible,animated])},
     setTimeout:(callback,delay)=>{const id=++timerId;timers.set(id,{callback,delay});return id;},
@@ -119,14 +142,281 @@ function reader() {
       animateTo:(options,update)=>{controlAnimations.push(options);update();}
     }),
     persistPageIndex:()=>writes.push(page.swiperIndex),publishCurrentReading(){},
-    nativeReaderSwipe:null,onReaderContentTouch(){},onReaderContentClick:()=>calls.push(['center']),showPageTip:index=>tips.push(index),resetProgressControl:()=>{page.progressMode=false;},
-    listScroller:{scrollToIndex:index=>calls.push(['list',index])},
+    readerBoundarySwipe:null,chapterSwipeConfirmation:null,readerContentTouchRestoredProgress:false,
+    autoReading:false,autoReadPaused:false,autoReadButtonPressed:false,autoReadSpeed:2,
+    autoReadTimer:-1,autoReadScheduleId:0,autoReadStripMoving:false,pendingStripEnd:false,
+    stripSaveTimer:-1,chapterCache:null,changingChapter:false,epsCount:1,warmChapterTimer:-1,warmChapterEdges:0,
+    autoReadPageStartedAt:-1,autoReadImageWaitStartedAt:-1,autoReadHideControls:false,
+    isZoomed:false,hasPrevChapter:false,hasNextChapter:false,
+    goPrevChapter:fromEnd=>calls.push(['chapter',-1,fromEnd]),goNextChapter:fromStart=>calls.push(['chapter',1,fromStart]),
+    onReaderContentClick:()=>calls.push(['center']),showPageTip:index=>tips.push(index),resetProgressControl:()=>{page.progressMode=false;},
+    listScroller:{scrollToIndex:(index,smooth,align)=>calls.push(align===1?['list-end',index,smooth]:['list',index]),
+      getItemRect:()=>({height:0,y:0}),offset:()=>({yOffset:stripOffset}),isAtEnd:()=>stripAtEnd,
+      scrollBy:(x,y)=>calls.push(['scroll-by',x,y]),scrollEdge:(edge,options)=>calls.push(['velocity',edge,options.velocity])},
     observeReaderInsets:()=>{page.readerWindowActive=true;},registerVolumeKeys(){},unregisterVolumeKeys(){},updateChapterButtons(){},loadImagesWithCache:async()=>{},loadLocalImages(){}
   });
   const flush=()=>{let limit=20;while(frames.length&&limit--){for(const callback of frames.splice(0))callback.onFrame(0);}assert(limit>0,'frame loop');};
   return {page,frames,calls,writes,messages,tips,systemBars,controlAnimations,settings,cache,images,timers,flush,
-    setProvider:value=>provider=value,setParams:value=>params=value};
+    setProvider:value=>provider=value,setParams:value=>params=value,
+    advanceTime:elapsed=>{now+=elapsed;},
+    setStripPosition:(offset,atEnd)=>{stripOffset=offset;stripAtEnd=atEnd;}};
 }
+
+function runAutoReadTimer(harness) {
+  assert.equal(harness.timers.size, 1);
+  const [id, task] = harness.timers.entries().next().value;
+  harness.timers.delete(id);
+  harness.advanceTime(task.delay);
+  task.callback();
+  return task.delay;
+}
+
+test('automatic reading keeps the old selected grade and persists new extreme grades by name', async () => {
+  for (const [stored, expected] of [['0', 1], ['1', 2], ['2', 3], ['bad', 2], ['slowest', 0], ['fastest', 4]]) {
+    const h = reader();
+    h.settings.set('reader_auto_read_speed', stored);
+    await h.page.aboutToAppear();
+    assert.equal(h.page.autoReadSpeed, expected, stored);
+  }
+  const h = reader();
+  h.page.setAutoReadSpeed(4);
+  assert.equal(h.settings.get('reader_auto_read_speed'), 'fastest');
+  h.page.setAutoReadSpeed(5);
+  assert.equal(h.page.autoReadSpeed, 4);
+  h.page.setAutoReadSpeed(0);
+  assert.equal(h.settings.get('reader_auto_read_speed'), 'slowest');
+});
+
+test('strip auto reading uses one native continuous motion and pauses in place with a resumable button', () => {
+  const h = reader();
+  h.page.readingMode = 4;
+  h.page.showControls = false;
+  h.page.setAutoReadSpeed(4);
+  h.page.readerDecodedImages.set(h.page.currentVisibleIndex, 1);
+  h.page.setAutoReading(true);
+  runAutoReadTimer(h);
+  assert.deepEqual(h.calls, [['velocity', 1, 360]]);
+  assert.equal(h.frames.length, 0);
+  assert.equal(h.timers.size, 0);
+  h.page.autoReadingTick();
+  assert.equal(h.calls.length, 1, 'native motion should not be restarted each tick');
+
+  h.page.onAutoReadButtonTouch({ type: 0 });
+  assert.equal(h.page.autoReadButtonPressed, true);
+  h.page.onAutoReadButtonTouch({ type: 1 });
+  assert.equal(h.page.autoReadButtonPressed, false);
+  assert.equal(h.controlAnimations.at(-1).curve, 'spring');
+  h.page.setAutoReading(false);
+  assert.equal(h.page.autoReadPaused, true);
+  assert.equal(h.page.autoReading, false);
+  assert.deepEqual(h.calls.at(-1), ['scroll-by', 0, 0]);
+
+  h.page.setAutoReading(true);
+  runAutoReadTimer(h);
+  assert.equal(h.page.autoReadPaused, false);
+  assert.equal(h.page.autoReading, true);
+  assert.deepEqual(h.calls.at(-1), ['velocity', 1, 360]);
+
+  h.page.setAutoReading(false);
+  h.page.onPageHide();
+  assert.equal(h.page.autoReadPaused, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('native strip motion stops while waiting for decoding and finishes at the chapter bottom', () => {
+  const h = reader();
+  h.page.readingMode = 3;
+  h.page.showControls = false;
+  h.page.readerDecodedImages.set(h.page.currentVisibleIndex, 1);
+  h.page.setAutoReading(true);
+  runAutoReadTimer(h);
+  h.page.setAutoReadSpeed(4);
+  assert.deepEqual(h.calls, [['velocity', 1, 104], ['scroll-by', 0, 0]]);
+  runAutoReadTimer(h);
+  assert.deepEqual(h.calls.at(-1), ['velocity', 1, 360]);
+
+  h.page.readerDecodedImages.clear();
+  h.page.recheckAutoReadStrip();
+  runAutoReadTimer(h);
+  assert.deepEqual(h.calls.at(-1), ['scroll-by', 0, 0]);
+  assert.equal(h.page.autoReadStripMoving, false);
+  assert.equal(h.page.autoReading, true);
+  h.page.onReaderImageDecoded(h.page.currentVisibleIndex, h.images[h.page.currentVisibleIndex].url, 1, true);
+  assert.equal(runAutoReadTimer(h), 32);
+  assert.deepEqual(h.calls.at(-1), ['velocity', 1, 360]);
+
+  h.setStripPosition(250, true);
+  h.page.readerDecodedImages.set(h.page.totalImages - 1, 2);
+  h.page.recheckAutoReadStrip();
+  runAutoReadTimer(h);
+  assert.deepEqual(h.messages, ['本话读完了']);
+  assert.equal(h.page.autoReading, false);
+  assert.equal(h.page.autoReadPaused, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('swiping enters the correct end regardless of old progress, while buttons resume it', async () => {
+  for (const mode of [0, 1, 2, 3, 4]) {
+    const h = reader();
+    const p = h.page;
+    for (const name of ['goNextChapter','goPrevChapter','updateChapterButtons','loadImagesWithCache']) delete p[name];
+    const chapters = [null, { images: h.images.slice(0, 10) }, { images: h.images }];
+    const opened = [];
+    Object.assign(h.cache, { getEmail: () => 'test', saveReaderVisit: (_,title,id) => opened.push(id) });
+    Object.assign(p, { readingMode: mode, currentOrder: 2, epsCount: 2, readerAccount: 'test',
+      chapterCache: { retain() {}, warm() {}, load: async id => chapters[id] } });
+    let pendingSwitch;
+    const loadChapter = p.loadImagesWithCache.bind(p);
+    p.loadImagesWithCache = (...args) => { pendingSwitch = loadChapter(...args); return pendingSwitch; };
+    p.updateChapterButtons();
+    p.onReaderBoundaryTurn(-1);
+    p.onReaderBoundaryTurn(-1);
+    assert.equal(p.currentOrder, 2);
+    assert.equal(p.changingChapter, true);
+    assert.equal(p.isLoading, false);
+    await pendingSwitch;
+    assert.equal(p.currentOrder, 1);
+    assert.equal(p.swiperIndex, 9);
+    assert.equal(p.currentVisibleIndex, 9);
+    assert.equal(h.timers.size, 0);
+    h.flush();
+    if (mode <= 2) {
+      assert.equal(p.pagerDisplayIndex, p.pageSpreads.length - 1);
+    } else {
+      assert.equal(p.stripInitialIndex, 9);
+      assert.deepEqual(h.calls.at(-1), ['list-end', 9, false]);
+      p.onStripScrollIndex(1, 0);
+      assert.equal(p.currentVisibleIndex, 9);
+      p.onReaderImageDecoded(9, h.images[9].url, 2, true);
+      h.flush();
+      assert.deepEqual(h.calls.at(-1), ['list-end', 9, false]);
+      assert.equal(p.pendingStripEnd, false);
+      p.listScroller.isAtEnd = () => true;
+      p.onStripScrollIndex(1, 8);
+      assert.equal(p.currentVisibleIndex, 9, 'a shorter last image still lands on the last page');
+    }
+    p.onReaderBoundaryTurn(1);
+    p.onReaderBoundaryTurn(1);
+    await pendingSwitch;
+    h.flush();
+    assert.equal(p.currentOrder, 2);
+    assert.equal(p.swiperIndex, 0);
+    assert.equal(p.currentVisibleIndex, 0);
+    assert.equal(p.stripInitialIndex, 0);
+    if (mode > 2) {
+      p.onStripScrollIndex(1, 9);
+      assert.deepEqual(h.calls.at(-1), ['list', 0]);
+    }
+    assert.equal(p.currentVisibleIndex, 0);
+    p.goPrevChapter();
+    await pendingSwitch;
+    h.flush();
+    assert.equal(p.currentVisibleIndex, 7);
+    assert.deepEqual(opened, [1, 2, 1]);
+  }
+});
+
+test('edge prefetch waits for decoding, cancels on moving away and starts immediately on a boundary swipe', () => {
+  const h = reader(), p = h.page, warmed = [];
+  p.readingMode = 4;
+  p.currentOrder = 2;
+  p.epsCount = 3;
+  p.hasPrevChapter = p.hasNextChapter = true;
+  p.chapterCache = { warm: (order, end, active) => warmed.push([order, end, active()]) };
+  p.currentVisibleIndex = 10;
+  p.scheduleChapterWarmup();
+  assert.equal(h.timers.size, 0);
+  p.onReaderImageDecoded(10, h.images[10].url, 1, true);
+  p.currentVisibleIndex = 6;
+  p.scheduleChapterWarmup();
+  assert.equal(h.timers.size, 0);
+  p.currentVisibleIndex = 0;
+  p.onReaderImageDecoded(0, h.images[0].url, 2, true);
+  assert.equal(runAutoReadTimer(h), 180);
+  assert.deepEqual(warmed, [[1, true, true]]);
+  p.onReaderBoundaryTurn(1);
+  assert.deepEqual(warmed.at(-1), [3, false, true]);
+});
+
+test('single tall page, interrupted restoration and an old chapter frame cannot pull the strip back', () => {
+  const h = reader();
+  const p = h.page;
+  p.readingMode = 4;
+  p.totalImages = 1;
+  p.restoreLastPage(h.cache, 'last');
+  h.flush();
+  assert.deepEqual(h.calls, [['list-end', 0, false]]);
+  p.onReaderImageDecoded(0, h.images[0].url, 1, true);
+  p.onReaderContentTouch({ type: 0, touches: [{}] });
+  h.flush();
+  assert.equal(h.calls.length, 1);
+  p.restoreLastPage(h.cache, 'last');
+  p.generation++;
+  p.resetPageSpreads();
+  p.restoreLastPage(h.cache, 'first');
+  h.flush();
+  assert.deepEqual(h.calls, [['list-end', 0, false], ['list', 0]]);
+});
+
+test('failed or superseded chapter changes preserve the visible chapter and its history', async () => {
+  for (const stale of ['error','account','closed']) {
+    const h = reader(), p = h.page;
+    delete p.loadImagesWithCache;
+    h.cache.getEmail = () => stale === 'account' ? 'other' : 'a';
+    p.readerAccount = 'a';
+    p.chapterCache = { load: async () => {
+      if (stale === 'error') throw Error('offline');
+      return { images: h.images.slice(1) };
+    } };
+    const job = p.loadImagesWithCache(2, 'first');
+    if (stale === 'closed') p.readerWindowActive = false;
+    await job;
+    assert.equal(p.currentOrder, 1);
+    assert.equal(p.currentVisibleIndex, 7);
+    assert.equal(p.totalImages, 12);
+    assert.equal(h.messages.length, stale === 'error' ? 1 : 0);
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('strip progress coalesces repeated indices and flushes the latest position before leaving', () => {
+  const h = reader(), p = h.page;
+  delete p.persistPageIndex;
+  p.readingMode = 4;
+  p.readerAccount = 'user';
+  h.cache.getEmail = () => 'user';
+  h.cache.savePageProgress = (...args) => h.writes.push(args);
+  for (const i of [7, 8, 8, 9, 10]) p.onStripScrollIndex(1, i);
+  assert.equal(h.writes.length, 0);
+  assert.equal(runAutoReadTimer(h), 320);
+  assert.deepEqual(h.writes, [['bookA', 1, 10]]);
+  p.onStripScrollIndex(1, 10);
+  assert.equal(h.timers.size, 0);
+  p.onStripScrollIndex(1, 11);
+  p.onPageHide();
+  assert.deepEqual(h.writes.at(-1), ['bookA', 1, 11]);
+  assert.equal(h.timers.size, 0);
+});
+
+test('paged auto reading uses the faster interval without changing the native turn path', () => {
+  const h = reader();
+  h.page.showControls = false;
+  h.page.rebuildPageSpreads();
+  h.flush();
+  h.page.pageSpreads.forEach(spread => {
+    h.page.readerDecodedImages.set(spread.first, 1);
+    h.page.readerDecodedImages.set(spread.last, 1);
+  });
+  h.calls.length = 0;
+  const target = h.page.pagerDisplayIndex + 1;
+  h.page.setAutoReadSpeed(4);
+  h.page.setAutoReading(true);
+  runAutoReadTimer(h);
+  assert.equal(h.frames.length, 0);
+  assert.equal(runAutoReadTimer(h), 2300);
+  assert.deepEqual(h.calls, [[target, true]]);
+});
+
 test('rotation and resizing relocate by the original image rather than the spread number',()=>{
   const h=reader();h.page.rebuildPageSpreads();h.flush();
   assert.equal(h.page.swiperIndex,7);assert.deepEqual(h.calls.at(-1),[3,false]);assert.equal(h.writes.length,0);
@@ -524,12 +814,135 @@ test('native pager reports outward swipes once in horizontal LTR, RTL and vertic
       h.page.onPagerChange(index);
       const offset=(index===0?80:-80)*(mode===1?-1:1);
       const end={id:1,windowX:300+(mode===2?0:offset),windowY:300+(mode===2?offset:0)};
-      h.page.onReaderNativePagerTouch({type:0,touches:[start],changedTouches:[start]});
-      h.page.onReaderNativePagerTouch({type:1,touches:[],changedTouches:[end]});
-      h.page.onReaderNativePagerTouch({type:1,touches:[],changedTouches:[end]});
+      h.page.onReaderBoundaryTouch({type:0,touches:[start],changedTouches:[start]});
+      h.page.onReaderBoundaryTouch({type:1,touches:[],changedTouches:[end]});
+      h.page.onReaderBoundaryTouch({type:1,touches:[],changedTouches:[end]});
     }
     assert.deepEqual(h.messages,['已经到顶啦！','已经到尾啦！']);
   }
+});
+
+function boundaryDrag(page, dx, dy) {
+  const start = { id: 1, windowX: 300, windowY: 300 };
+  const end = { id: 1, windowX: 300 + dx, windowY: 300 + dy };
+  return {
+    down: () => page.onReaderBoundaryTouch({ type: 0, touches: [start], changedTouches: [start] }),
+    up: () => page.onReaderBoundaryTouch({ type: 1, touches: [], changedTouches: [end] })
+  };
+}
+
+test('paged chapter switching requires two separate outward swipes in the actual reading direction', () => {
+  for (const mode of [0, 1, 2]) {
+    const h = reader();
+    h.page.readingMode = mode;
+    h.page.hasNextChapter = true;
+    h.page.rebuildPageSpreads();
+    h.flush();
+    h.page.onPagerChange(h.page.pageSpreads.length - 1);
+    const offset = mode === 1 ? 80 : -80;
+    const drag = mode === 2 ? boundaryDrag(h.page, 0, offset) : boundaryDrag(h.page, offset, 0);
+    drag.down();
+    drag.up();
+    drag.up();
+    assert.deepEqual(h.messages, ['再滑一次进入下一话']);
+    assert.equal(h.calls.some(call => call[0] === 'chapter'), false);
+
+    h.advanceTime(2000);
+    drag.down();
+    drag.up();
+    assert.equal(h.messages.length, 1);
+    assert.deepEqual(h.calls.at(-1), ['chapter', 1, true]);
+  }
+});
+
+test('an expired swipe, an inward swipe and a side tap cannot confirm a chapter change', () => {
+  const h = reader();
+  h.page.readingMode = 0;
+  h.page.hasNextChapter = true;
+  h.page.rebuildPageSpreads();
+  h.flush();
+  h.page.onPagerChange(h.page.pageSpreads.length - 1);
+  const outward = boundaryDrag(h.page, -80, 0);
+  const inward = boundaryDrag(h.page, 80, 0);
+  outward.down();
+  outward.up();
+  h.advanceTime(2001);
+  outward.down();
+  outward.up();
+  inward.down();
+  inward.up();
+  outward.down();
+  outward.up();
+  h.page.onReaderPagerClick(570, 600);
+  outward.down();
+  outward.up();
+  assert.deepEqual(h.messages, [
+    '再滑一次进入下一话', '再滑一次进入下一话', '再滑一次进入下一话', '已经到尾啦！', '再滑一次进入下一话'
+  ]);
+  assert.equal(h.calls.some(call => call[0] === 'chapter'), false);
+});
+
+test('strip swipes must start at the actual edge, including inside a tall first or last image', () => {
+  for (const mode of [3, 4]) {
+    const h = reader();
+    h.page.readingMode = mode;
+    h.page.hasNextChapter = true;
+    h.page.hasPrevChapter = true;
+    h.page.currentVisibleIndex = h.page.totalImages - 1;
+    const next = boundaryDrag(h.page, 0, -80);
+    h.setStripPosition(500, false);
+    next.down();
+    h.setStripPosition(580, true);
+    next.up();
+    assert.deepEqual(h.messages, []);
+
+    next.down();
+    h.setStripPosition(580, false);
+    next.up();
+    assert.deepEqual(h.messages, [], 'a newly loaded image extended the scroll range');
+    h.setStripPosition(720, true);
+    next.down();
+    next.up();
+    assert.deepEqual(h.messages, ['再滑一次进入下一话']);
+    next.down();
+    next.up();
+    assert.deepEqual(h.calls.at(-1), ['chapter', 1, true]);
+
+    h.page.currentVisibleIndex = 0;
+    const previous = boundaryDrag(h.page, 0, 80);
+    h.setStripPosition(80, false);
+    previous.down();
+    h.setStripPosition(0, false);
+    previous.up();
+    assert.equal(h.messages.length, 1);
+    previous.down();
+    previous.up();
+    assert.equal(h.messages.at(-1), '再滑一次进入上一话');
+    previous.down();
+    previous.up();
+    assert.deepEqual(h.calls.at(-1), ['chapter', -1, true]);
+  }
+});
+
+test('the previous chapter prompt does not carry over a reload, unavailable chapter or blocked reader', () => {
+  const h = reader();
+  h.page.turnEffect = 'curl';
+  h.page.hasPrevChapter = true;
+  h.page.onReaderBoundaryTurn(-1);
+  h.page.generation++;
+  h.page.onReaderBoundaryTurn(-1);
+  assert.deepEqual(h.messages, Array(2).fill('再滑一次进入上一话'));
+  h.page.showSheet = true;
+  h.page.onReaderBoundaryTurn(-1);
+  h.page.showSheet = false;
+  h.page.onReaderBoundaryTurn(-1);
+  assert.equal(h.messages.length, 3);
+  assert.deepEqual(h.calls, []);
+  h.page.onReaderBoundaryTurn(-1);
+  assert.deepEqual(h.calls, [['chapter', -1, true]]);
+  h.page.hasPrevChapter = false;
+  h.page.onReaderBoundaryTurn(-1);
+  assert.equal(h.messages.at(-1), '已经到顶啦！');
 });
 
 test('arriving at the last native slide, multitouch and short drags do not report a boundary',()=>{
@@ -540,8 +953,8 @@ test('arriving at the last native slide, multitouch and short drags do not repor
   const last=h.page.pageSpreads.length-1;
   const begin={id:1,windowX:300,windowY:300};
   const end={id:1,windowX:200,windowY:305};
-  const down=()=>h.page.onReaderNativePagerTouch({type:0,touches:[begin],changedTouches:[begin]});
-  const up=touch=>h.page.onReaderNativePagerTouch({type:1,touches:[],changedTouches:[touch]});
+  const down=()=>h.page.onReaderBoundaryTouch({type:0,touches:[begin],changedTouches:[begin]});
+  const up=touch=>h.page.onReaderBoundaryTouch({type:1,touches:[],changedTouches:[touch]});
   h.page.onPagerChange(last-1);
   down();
   h.page.onPagerChange(last);
@@ -549,7 +962,7 @@ test('arriving at the last native slide, multitouch and short drags do not repor
   down();
   up({...end,windowX:295});
   down();
-  h.page.onReaderNativePagerTouch({type:2,touches:[begin,{id:2}],changedTouches:[]});
+  h.page.onReaderBoundaryTouch({type:2,touches:[begin,{id:2}],changedTouches:[]});
   up(end);
   assert.deepEqual(h.messages,[]);
 });

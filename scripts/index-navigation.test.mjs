@@ -33,6 +33,60 @@ function subject(file, name, names, globals) {
   const { Subject } = evaluate(`export class Subject {\n${methods.join('\n')}\n}`, globals);
   return new Subject();
 }
+test('a recommended comic pushes a separate detail page and preserves the source on return', async () => {
+  const routes = [];
+  const messages = [];
+  const standard = 0;
+  let routeFails = true;
+  const page = subject('pages/ComicDetailPage.ets', 'ComicDetailPage', ['openRecommendation', 'onPageShow'], {
+    router: { RouterMode: { Standard: standard } },
+    showImmersiveToast: options => messages.push(options.message),
+    publishContinuationRoute() {},
+    ROUTE_COMIC_DETAIL: 'detail'
+  });
+  const originalComic = { id: 'original', title: '原作品' };
+  const recommendedComic = { id: 'recommended', title: '推荐作品' };
+  const sourceRecommendations = [recommendedComic];
+  Object.assign(page, {
+    comicId: originalComic.id,
+    comicTitle: originalComic.title,
+    comic: originalComic,
+    recommendations: sourceRecommendations,
+    loadReadStatus() {},
+    updateDetailInsets() {},
+    getUIContext: () => ({
+      getRouter: () => ({
+        async pushUrl(options, mode) {
+          if (routeFails) throw new Error('route failed');
+          routes.push({ options, mode });
+        }
+      })
+    })
+  });
+
+  await page.openRecommendation(recommendedComic);
+  assert.deepEqual(messages, ['打开作品失败，请重试']);
+  routeFails = false;
+  await Promise.all([
+    page.openRecommendation(recommendedComic),
+    page.openRecommendation(recommendedComic)
+  ]);
+  assert.deepEqual(plain(routes), [{
+    options: {
+      url: 'pages/ComicDetailPage',
+      params: { comicId: recommendedComic.id, comicTitle: recommendedComic.title }
+    },
+    mode: standard
+  }]);
+  assert.equal(page.comicId, originalComic.id);
+  assert.equal(page.comic, originalComic);
+  assert.equal(page.recommendations, sourceRecommendations);
+
+  page.onPageShow();
+  await page.openRecommendation(recommendedComic);
+  assert.equal(routes.length, 2, 'recommendations can be opened again after returning');
+});
+
 test('home channel columns fit the measured compact tablet and split-screen widths', () => {
   const source = ts.createSourceFile('Constants.ets', read('common/Constants.ets'), ts.ScriptTarget.Latest, true);
   const method = source.statements.find(node => node.name?.getText(source) === 'adaptiveChannelColumns');
@@ -66,7 +120,7 @@ function materialHarness({ api = 26, hardware = true, componentHardware = hardwa
     AppStorage: { get: key => storage.get(key) } };
   const materialStyle = evaluate(read('common/ImmersiveMaterialLevel.ets'), globals);
   const material = evaluate(read('common/CompatibleMaterial.ets'), globals, {
-    '@kit.ArkUI': { CommonModifier: class {}, uiMaterial },
+    '@kit.ArkUI': { CommonModifier: class {}, SelectModifier: class {}, uiMaterial },
     '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: api } },
     '@kit.UIDesignKit': { hdsMaterial: {
       MaterialType: { IMMERSIVE: 101 },
@@ -106,6 +160,26 @@ test('legacy, unsupported and disabled material use opaque capsule and popup sur
     assert.equal(sheet.blurStyle, 0);
     assert.equal(toast.textColor, h.title);
     if (fixture.api) assert.equal(h.hardwareQueries, 0);
+  }
+});
+
+test('reader controls and selects stay opaque without material or when the native setter fails', () => {
+  for (const fixture of [{ api: 24 }, { hardware: false }, { disabled: true }, { failBuild: true }, { failSet: true }]) {
+    const h = materialHarness(fixture);
+    const colors = [];
+    const apply = () => {
+      assert.notEqual(fixture.api, 24);
+      if (fixture.failSet) throw new Error('missing platform implementation');
+    };
+    new h.GlassCapsuleMaterial('#1C1C1E', true).applyNormalAttribute({
+      systemMaterial: apply, backgroundColor: value => colors.push(value)
+    });
+    assert.equal(colors.at(-1), '#1C1C1E');
+    new h.MaterialSelectMenuStyle(h.compatibleMenuOptions({})).applyNormalAttribute({
+      menuSystemMaterial: apply, menuBackgroundColor: value => colors.push(value),
+      menuBackgroundBlurStyle: value => assert.equal(value, 0)
+    });
+    assert.equal(colors.at(-1), h.card);
   }
 });
 
